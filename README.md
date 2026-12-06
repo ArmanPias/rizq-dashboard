@@ -1,34 +1,11 @@
-# Rizq Creation · Outreach Dashboard
+# Rizq Creation · Command Center
 
-A local dashboard modeled on the old **Sparkstate Outreaches**. It reads the CRM workbook, your Gmail
-mailboxes (read-only), optional ClickUp lists and optional CSV imports, joins every email thread to its
-CRM row, and shows what needs doing. It **never sends email**.
+A local command center for Rizq Creation outreach. When ClickUp is connected, the pipeline is the
+**Team Space > Rizq Creation** folder only (Creators, Brands, Deals, Activity Log). Older ClickUp lists
+are not used. The workbook is an offline backup, shown only if ClickUp cannot be reached. Gmail (read-only)
+and CSV imports still attach to contacts. It **never sends email** and **never writes to ClickUp**.
 
 Open it at **http://127.0.0.1:8010**
-
-## Install on a Mac (one line, updates itself)
-
-Open **Terminal** and paste:
-
-```
-curl -fsSL https://raw.githubusercontent.com/ArmanPias/rizq-dashboard/main/install.sh | bash
-```
-
-It installs to `~/rizq-dashboard`, sets up Python, keeps the dashboard running in the background
-(starts at login, restarts if it stops) and opens **http://127.0.0.1:8010**. It also adds a second
-background job that checks GitHub **every hour** and updates the app by itself. You never download or
-unzip anything again. Needs Python 3.9+ (`python3 --version`, or install from python.org).
-
-If you had an older copy (for example in Downloads), the installer stops its background job and moves your
-`.env`, `config.json`, `tokens/`, `credentials/`, `crm/`, `imports/` and `data-cache/` across. The old folder is
-left alone; delete it once you see your data in the new dashboard.
-
-**Updates:** `update.sh` compares the newest commit on GitHub with `data-cache/.version`. If it is new, it
-downloads to a temp folder, checks the zip, swaps in the code, reinstalls Python packages only when
-`requirements.txt` changed, and restarts the dashboard. If anything fails, nothing is changed. Your data is
-never touched: `.env`, `config.json`, `tokens/`, `credentials/`, `crm/`, `imports/`, `data-cache/`, `.venv`.
-If GitHub's API is busy, it falls back to downloading the branch directly. Update right now: `cd ~/rizq-dashboard && ./update.sh` (log: `data-cache/update.log`; the running version is shown
-as `version` in http://127.0.0.1:8010/api/status). Turn it all off with `./uninstall-autostart.command`.
 
 ## Start it by hand (no background job)
 
@@ -38,20 +15,25 @@ Use another port with `PORT=8002 ./run.sh`.
 
 ## Daily use
 
-1. Press **Get Report** (top right). It pulls every connected source, caches it in `data-cache/` and
-   recomputes everything. Or set **Auto-refresh** in Settings.
-2. Use the **Mailboxes** selector to filter. It filters every tab except **Leaderboards**, which always
-   counts all mailboxes.
+The dashboard is a single scrolling command center (dark Rizq UI). It auto-refreshes every 5 minutes
+and shows **last synced** plus source chips for ClickUp, Inbox & Ops, and Backup.
 
-| Tab | What it shows |
+1. Press **Sync now** (or wait for auto-refresh) to pull ClickUp and any connected mail.
+2. Use the **Mailboxes** selector to filter the queue, calendar and activity. The leaderboard always counts every mailbox.
+
+| Section | What it shows |
 |---|---|
-| Action Items | Replies waiting on us (oldest first, red flag past the reply SLA), follow-ups due/overdue, final emails due, what's next, finished sequences, and Contacted rows with no date on file |
-| Insights | Creator and brand funnels, reply rates vs benchmarks (creators 3–5%, up to 10%; brands 1–3%), spam warning (500+ emails, 5 or fewer replies), daily target vs actual, weekly projection, batch send queue |
-| Cadence Calendar | Contacts × dates: past touches, replies, planned, due and overdue touches |
-| Leaderboards | Every mailbox ranked, team cards (Sent, Need reply, Follow-ups due) and a table with totals |
-| Today's Log | Everything sent or received today |
-| Pipeline & Deals | Creator roster and brand pipeline by stage, deals, deal value, agency revenue paid/unpaid, deadlines |
-| Settings & Connections | Status of every source, cadence, targets, uploads |
+| KPI strip | Contacts by stage; daily floor of 50 new contacts found and 50 emailed; reply rate vs the 3–5% creator benchmark; bounce rate (if the Activity Log has it, warn above 3%); ready-for-outreach count once personalization + verified-email fields exist; active deals and agency revenue; overdue follow-ups. Per-inbox send cap defaults to 35/day. Follow-up count stays configurable (1, or 2–3). |
+| Today's queue | Replies past the 24h deadline (flagged red), follow-ups due, final emails |
+| Pipeline funnel | New → Prospect → Contacted → Replied → Negotiating → Won / Lost, with conversion %, separately for creators and brands |
+| Deals board | Value, deadline, delivered, payment |
+| 7-day cadence calendar | Sent, replies, due and overdue touches |
+| Leaderboard | Every mailbox ranked |
+| Activity feed | Everything sent or received today |
+| Per-trade breakdown | Only shown once a Trade field exists on contacts |
+| Settings | Connections, cadence, token (gear in the header) |
+
+Empty lists render as zeros with a "Starting fresh: add creators in ClickUp > Rizq Creation > Creators" note, not as errors.
 
 ## Cadence
 
@@ -100,21 +82,23 @@ expires tokens after 7 days; publish the consent screen (or use Internal) to sto
 ## Connect ClickUp
 
 1. In ClickUp, click your avatar > Settings > **Apps** > generate an **API Token** (the free plan works).
-2. In the dashboard: **Settings & Connections**. Paste the token into **ClickUp API token** and click **Save token**.
+2. In the dashboard, open **Settings**. Paste the token into **ClickUp API token** and click **Save token**.
    It is stored only in this app's local `.env` on this computer (chmod 600). It is never shown again, never written
    to `config.json`, and never pushed to GitHub.
-3. Click **Test ClickUp token**, then **Get Report**.
+3. Click **Test ClickUp token**, then **Sync now**.
 
-**ClickUp enabled** is on by default once a token is saved. Leave the list IDs blank to auto-discover lists: the
-app looks for list or folder names containing creator/influencer, brand, deal or outreach/activity. If a
-**Rizq Creation** folder or space is present, only those lists are used (so older lists in other spaces are not
-mixed in). Empty lists are fine; the status line reads "ClickUp connected, N tasks". To use a specific list,
-paste `id:creator, id:brand, id:deal` (the list ID is the number in the list's URL) and save.
+The source of truth is **Team Space > Rizq Creation**:
+Creators `901423439770`, Brands `901423439771`, Deals `901423439772`, Activity Log `901423439773`.
+Older lists are being archived and are not pulled. Empty lists are a successful zero (starting fresh).
+If ClickUp is unreachable, the workbook is used and clearly labeled as backup.
 
-The workbook stays the primary CRM. ClickUp tasks that match a CRM row by email or name fill in gaps;
-unmatched creator/brand tasks are added as contacts, and unmatched deal tasks appear on the Deals tab.
-Outreach/activity-log tasks are counted but not turned into contacts. Status names map to pipeline stages
-(Prospect, Contacted, In conversation, Negotiating, Deal, Lost). The dashboard never writes to ClickUp.
+Creator and brand statuses map to **New, Prospect, Contacted, Replied, Negotiating, Won, Lost**.
+**Closed** is treated as Lost and flagged if it is not empty. Older names (`Deal` → Won, `In conversation` → Replied)
+still map correctly. Custom fields (email, trade, deal value, activity direction, and so on) are mapped by field
+name in `clickup_fields` in config — add the names Crew Manager posts; missing fields are fine and are not invented.
+
+The dashboard never writes to ClickUp. Auto-refresh defaults to every 5 minutes. The last applied version is in
+`/api/status` as `version`.
 
 ## Import mail from CSV (no Google setup needed)
 

@@ -3,35 +3,46 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Rizq Creation · Outreach Dashboard</title>
+<title>Rizq Creation · Command Center</title>
 <link rel="icon" href="/static/rizq-q.png">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
 <header class="top">
-  <div class="brand"><img src="/static/rizq-logo-sm.png" alt="Rizq Creation"><span class="sub">Outreach Dashboard</span></div>
+  <div class="brand">
+    <img src="/static/rizq-logo-sm.png" alt="Rizq Creation">
+    <span class="sub">Command Center</span>
+  </div>
+  <div class="chips" id="sourceChips"></div>
   <div class="controls">
+    <div class="sync" id="sync"><span class="pulse"></span><span id="lastRefresh">Never synced</span></div>
     <div class="mbsel" id="mbsel">
-      <button class="ghost" id="mbBtn">Mailboxes: All</button>
+      <button class="ghost" id="mbBtn" type="button">Mailboxes: All</button>
       <div class="mbmenu hidden" id="mbMenu"></div>
     </div>
     <span id="sampleBadge" class="badge hidden">SAMPLE DATA</span>
-    <span class="muted small" id="lastRefresh">Never refreshed</span>
-    <button class="primary" id="refreshBtn">Get Report</button>
+    <button class="ghost" id="settingsBtn" type="button">Settings</button>
+    <button class="primary" id="refreshBtn" type="button">Sync now</button>
   </div>
 </header>
-<nav class="tabs" id="tabs">
-  <a data-tab="action">Action Items</a>
-  <a data-tab="insights">Insights</a>
-  <a data-tab="calendar">Cadence Calendar</a>
-  <a data-tab="leaderboards">Leaderboards</a>
-  <a data-tab="today">Today's Log</a>
-  <a data-tab="pipeline">Pipeline &amp; Deals</a>
-  <a data-tab="settings" class="right">Settings &amp; Connections</a>
+<nav class="jump" id="jump">
+  <a href="#queue">Today’s queue</a>
+  <a href="#pipeline">Pipeline</a>
+  <a href="#deals">Deals</a>
+  <a href="#calendar">Calendar</a>
+  <a href="#leaderboard">Leaderboard</a>
+  <a href="#activity">Activity</a>
 </nav>
+<div id="banners"></div>
 <section class="kpis" id="kpis"></section>
-<main id="main"><div class="empty">Loading…</div></main>
+<main id="main"><div class="empty">Loading the command center…</div></main>
+<aside id="settingsDrawer" class="drawer hidden" aria-label="Settings">
+  <div class="drawer-card">
+    <div class="drawer-head"><h2>Settings &amp; connections</h2><button class="ghost" id="settingsClose" type="button">Close</button></div>
+    <div id="settings"><div class="empty">Loading settings…</div></div>
+  </div>
+</aside>
 <div id="toast" class="toast hidden"></div>
-<script src="/static/app.js"></script>
+<script src="/static/app.js?v=2"></script>
 </body>
 </html>

@@ -22,8 +22,12 @@ DEFAULTS = {
     "agency_domain": "rizqcreation.com",
     "timezone": "America/New_York",
     "cadence": dict(CADENCE_RIZQ),
-    "daily_send_target": 50,
-    "auto_refresh_minutes": 0,          # 0 = off
+    "daily_send_target": 50,          # emails to send per day (floor)
+    "daily_find_target": 50,          # new contacts to find per day (floor)
+    "per_inbox_send_cap": 35,         # soft cap on emails per mailbox per day
+    "bounce_rate_max": 0.03,          # warn when bounce rate exceeds this
+
+    "auto_refresh_minutes": 5,          # 0 = off
     "agency_cut": 0.20,                 # used when the Deals tab has no computed cut
     "sample_mode": False,
     "benchmarks": {
@@ -37,27 +41,59 @@ DEFAULTS = {
                     "sheet_id": "", "service_account_json": "credentials/service-account.json"},
         "gmail": {"enabled": True, "credentials_file": "credentials/credentials.json",
                    "lookback_days": 180, "max_messages_per_mailbox": 3000},
-        "clickup": {"enabled": True, "lists": [], "auto_discover": True},  # lists [] = auto-discover
+        "clickup": {
+            "enabled": True,
+            "auto_discover": False,
+            "folder": "Rizq Creation",
+            "lists": [
+                {"id": "901423439770", "name": "Creators", "type": "creator"},
+                {"id": "901423439771", "name": "Brands", "type": "brand"},
+                {"id": "901423439772", "name": "Deals", "type": "deal"},
+                {"id": "901423439773", "name": "Activity Log", "type": "outreach"},
+            ],
+        },
         "csv_import": {"enabled": True, "folder": "imports"},
     },
-    # Old ClickUp status -> CRM stage (from the Lists tab of the workbook).
+    # ClickUp / workbook status -> pipeline stage. Won replaces Deal; Replied replaces
+    # "In conversation". Closed maps to Lost (and is flagged if any tasks use it).
     "clickup_status_map": {
+        "new": "New", "to do": "New",
         "need review": "Prospect", "need to reach": "Prospect", "qualified": "Prospect",
-        "to do": "Prospect", "backlog": "Prospect", "prospect": "Prospect", "drafted": "Prospect",
+        "backlog": "Prospect", "prospect": "Prospect", "drafted": "Prospect",
         "not contacted": "Prospect", "research brands": "Prospect",
         "contacted": "Contacted", "fu1": "Contacted", "fu2": "Contacted", "fu3": "Contacted",
         "fu4": "Contacted", "final one": "Contacted", "never replied": "Contacted",
         "reached out": "Contacted", "initial email sent": "Contacted", "follow up": "Contacted",
         "first follow-up pending": "Contacted", "second follow-up pending": "Contacted",
         "third follow-up pending": "Contacted", "fourth follow-up pending": "Contacted",
-        "in coverstion": "In conversation", "in conversation": "In conversation",
-        "in progress": "In conversation", "works with ma": "In conversation",
+        "replied": "Replied", "in coverstion": "Replied", "in conversation": "Replied",
+        "in progress": "Replied", "works with ma": "Replied",
         "negotiating": "Negotiating", "developing contract": "Negotiating", "contract": "Negotiating",
         "looking for influncers": "Negotiating",
-        "lock $$🤝": "Deal", "deal": "Deal", "locked": "Deal", "🤝 deal 🤝": "Deal",
-        "launching campaign": "Deal", "campaign complete": "Deal", "active campaign": "Deal",
+        "won": "Won", "lock $$🤝": "Won", "deal": "Won", "locked": "Won", "🤝 deal 🤝": "Won",
+        "launching campaign": "Won", "campaign complete": "Won", "active campaign": "Won",
+        "lost": "Lost", "closed": "Lost",
         "active partner agency": "Lost", "not interested": "Lost", "went cold": "Lost",
         "not now": "Lost", "stopped": "Lost", "cancelled": "Lost",
+    },
+    # Custom-field names in ClickUp (first match wins). Crew Manager has not posted names yet;
+    # add them here (or in Settings later) without a code change. Absence is fine.
+    "clickup_fields": {
+        "creator": {"email": ["Email"], "sub_niche": ["Sub-niche"], "trade": ["Trade"],
+                    "last_contact": ["Last contact"], "next_followup": ["Next follow-up"],
+                    "personalization": ["Personalization", "Personalization line", "Opener"],
+                    "email_verified": ["Verified email", "Email verified", "Verified"]},
+        "brand": {"email": ["Email"], "category": ["Category"], "company": ["Brand"],
+                  "trade": ["Trade"], "last_contact": ["Last contact"], "next_followup": ["Next follow-up"],
+                  "personalization": ["Personalization", "Personalization line", "Opener"],
+                  "email_verified": ["Verified email", "Email verified", "Verified"]},
+        "deal": {"brand": ["Brand"], "creators": ["Creators"], "creator_price": ["Creator price"],
+                 "cut": ["Agency cut"], "brand_total": ["Brand total", "Value"],
+                 "deadline": ["Deadline"], "delivered": ["Delivered"], "payment": ["Payment"],
+                 "brief": ["Brief"], "usage": ["Usage"]},
+        "outreach": {"date": ["Date"], "direction": ["Direction"], "contact": ["Contact"],
+                     "contact_email": ["Email"], "subject": ["Subject"], "step": ["Step"],
+                     "bounce": ["Bounce", "Bounced", "Bounce status"]},
     },
 }
 

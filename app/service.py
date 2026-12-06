@@ -48,8 +48,17 @@ def statuses():
     for k, v in last.get("sources", {}).items():
         if k in out:
             out[k]["last_pull"] = v
+    # Workbook is a backup while ClickUp is the live pipeline.
+    src = last.get("pipeline_source")
+    if src == "clickup" and "crm_xlsx" in out and out["crm_xlsx"].get("state") == "connected":
+        out["crm_xlsx"]["detail"] = "Workbook kept as backup (not used while ClickUp is connected)"
+        out["crm_xlsx"]["role"] = "backup"
+    elif src == "backup" and "crm_xlsx" in out:
+        out["crm_xlsx"]["role"] = "in_use"
+        if out["crm_xlsx"].get("state") == "connected":
+            out["crm_xlsx"]["detail"] = "Backup in use because ClickUp is unreachable — " + (out["crm_xlsx"].get("detail") or "")
     return {"sources": out, "sample_mode": cfg.get("sample_mode"), "last_refresh": last.get("at"),
-            "version": version()}
+            "version": version(), "pipeline_source": src}
 
 
 def refresh():
@@ -85,6 +94,13 @@ def refresh():
             raw["gmail"] = None
         if s["clickup"].get("enabled"):
             run("clickup", lambda: clickup.fetch(cfg))
+            cu = result["sources"].get("clickup") or {}
+            if cu.get("ok") and isinstance(raw.get("clickup"), dict):
+                raw["clickup"]["ok"] = True
+            else:
+                # Do not reuse a stale successful pull as "live" — fall back to the workbook.
+                err = (cu or {}).get("error") or "ClickUp unreachable"
+                raw["clickup"] = {"ok": False, "error": err, "tasks": [], "lists": []}
         else:
             raw["clickup"] = None
         if s["csv_import"].get("enabled"):
@@ -92,6 +108,9 @@ def refresh():
         else:
             raw["csv"] = None
         raw["sample_mode"] = bool(cfg.get("sample_mode"))
+        clickup_ok = bool(isinstance(raw.get("clickup"), dict) and raw["clickup"].get("ok"))
+        raw["pipeline_source"] = "sample" if cfg.get("sample_mode") else ("clickup" if clickup_ok else "backup")
+        result["pipeline_source"] = raw["pipeline_source"]
         RAW.write_text(json.dumps(raw, default=str))
         LAST.write_text(json.dumps(result))
         rep = build_report(None, raw=raw, cfg=cfg)
@@ -114,5 +133,10 @@ def build_report(selected=None, raw=None, cfg=None):
     rep["last_refresh"] = last.get("at")
     rep["source_results"] = last.get("sources", {})
     rep["sample_mode"] = bool(cfg.get("sample_mode"))
+    if cfg.get("sample_mode") and rep.get("meta"):
+        rep["meta"]["source"] = "sample"
+        rep["meta"]["sources"] = {**(rep["meta"].get("sources") or {}), "clickup": "off", "backup": "idle"}
+        rep["meta"]["backup_label"] = None
+        rep["meta"]["starting_fresh"] = False
     rep["agency"] = {"name": cfg.get("agency_name"), "domain": cfg.get("agency_domain")}
     return rep

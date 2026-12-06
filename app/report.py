@@ -8,9 +8,10 @@ from datetime import datetime, date, timedelta
 from zoneinfo import ZoneInfo
 from .cadence import add_gap, step_label, business_days_between, next_business_day
 from .util import norm_name
+from .stages import (STAGES, RANK, FUNNEL_STEPS, REPLIED_STAGES, PRE_CONTACT_STAGES,
+                     normalize_stage, deal_is_open, is_closed_status)
+from .adapters import clickup as clickup_adapter
 
-STAGES = ["Prospect", "Contacted", "In conversation", "Negotiating", "Deal", "Lost"]
-RANK = {s: i for i, s in enumerate(STAGES[:-1])}
 REPLIED_STATUSES = {"interested", "not now", "no"}
 LOG_MAILBOX = "Outreach Log"
 CRM_ONLY = "CRM only (no mailbox)"
@@ -40,7 +41,7 @@ def _ds(d):
 class Contact:
     __slots__ = ("key", "name", "type", "company", "stage", "reply_status", "emails", "followup_num",
                  "manual_last", "override", "sub", "gate", "score", "row", "source", "clickup_status",
-                 "msgs", "aliases")
+                 "msgs", "aliases", "trade", "personalization", "email_verified", "found_date")
 
     def __init__(self, **kw):
         for k in self.__slots__:
@@ -50,43 +51,78 @@ class Contact:
         self.aliases = list(self.aliases or [])
 
 
-def build_contacts(crm, clickup, tz):
+def clickup_live(clickup):
+    """True when this refresh successfully pulled ClickUp (empty lists still count as live)."""
+    if not clickup or clickup.get("ok") is False or clickup.get("error"):
+        return False
+    # A payload with lists or an explicit ok=True, or tasks/lists from a successful fetch.
+    return bool(clickup.get("ok") or clickup.get("lists") is not None or clickup.get("source") == "rizq_creation")
+
+
+def build_contacts(crm, clickup, tz, use_crm=True):
     contacts = []
-    for c in crm.get("creators", []):
-        contacts.append(Contact(key=f"creator:{c['row']}", name=c["name"], type="creator", company=None,
-                                stage=c["stage"], reply_status=c.get("reply_status"), emails=c.get("emails"),
-                                followup_num=c.get("followup_num"), manual_last=_d(c.get("last_contact_manual"), tz),
-                                override=_d(c.get("next_override"), tz), sub=c.get("sub_niche"),
-                                gate=c.get("gate_passed"), score=c.get("research_score"), row=c["row"],
-                                source="CRM", aliases=[c.get("display_name")] if c.get("display_name") else []))
-    brands = crm.get("brands", [])
-    with_contacts = {b["brand"] for b in brands if b.get("row_type") == "Contact" and b.get("brand")}
-    for b in brands:
-        is_contact = b.get("row_type") == "Contact"
-        if not is_contact and b.get("brand") in with_contacts and not b.get("emails"):
-            continue  # company row whose people are listed separately
-        name = b.get("contact") if is_contact and b.get("contact") else b.get("brand")
-        contacts.append(Contact(key=f"brand:{b['row']}", name=name, type="brand", company=b.get("brand"),
-                                stage=b["stage"], reply_status=b.get("reply_status"), emails=b.get("emails"),
-                                followup_num=b.get("followup_num"),
-                                manual_last=_d(b.get("last_contact_manual"), tz) or _d(b.get("date_pitched"), tz),
-                                override=_d(b.get("next_override"), tz), sub=b.get("category"), row=b["row"],
-                                source="CRM"))
+    if use_crm:
+        for c in crm.get("creators", []):
+            contacts.append(Contact(key=f"creator:{c['row']}", name=c["name"], type="creator", company=None,
+                                    stage=normalize_stage(c["stage"]), reply_status=c.get("reply_status"), emails=c.get("emails"),
+                                    followup_num=c.get("followup_num"), manual_last=_d(c.get("last_contact_manual"), tz),
+                                    override=_d(c.get("next_override"), tz), sub=c.get("sub_niche"),
+                                    gate=c.get("gate_passed"), score=c.get("research_score"), row=c["row"],
+                                    source="CRM", aliases=[c.get("display_name")] if c.get("display_name") else []))
+        brands = crm.get("brands", [])
+        with_contacts = {b["brand"] for b in brands if b.get("row_type") == "Contact" and b.get("brand")}
+        for b in brands:
+            is_contact = b.get("row_type") == "Contact"
+            if not is_contact and b.get("brand") in with_contacts and not b.get("emails"):
+                continue  # company row whose people are listed separately
+            name = b.get("contact") if is_contact and b.get("contact") else b.get("brand")
+            contacts.append(Contact(key=f"brand:{b['row']}", name=name, type="brand", company=b.get("brand"),
+                                    stage=normalize_stage(b["stage"]), reply_status=b.get("reply_status"), emails=b.get("emails"),
+                                    followup_num=b.get("followup_num"),
+                                    manual_last=_d(b.get("last_contact_manual"), tz) or _d(b.get("date_pitched"), tz),
+                                    override=_d(b.get("next_override"), tz), sub=b.get("category"), row=b["row"],
+                                    source="CRM"))
     by_email, by_name = _index(contacts)
     for t in (clickup or {}).get("tasks", []):
         typ = t.get("type") or "creator"
         if typ in ("outreach", "activity", "deal"):
-            # Outreach/activity-log rows are not contacts. Deal tasks go to the deals tab.
             continue
-        hit = next((by_email[e] for e in t.get("emails", []) if e in by_email), None) or by_name.get(norm_name(t["name"]))
+        emails = list(t.get("emails") or [])
+        hit = None
+        if use_crm:
+            hit = next((by_email[e] for e in emails if e in by_email), None) or by_name.get(norm_name(t["name"]))
         if hit:
             hit.clickup_status = t.get("status")
-            for e in t.get("emails", []):
+            hit.stage = normalize_stage(t.get("stage") or t.get("status"), typ)
+            for e in emails:
                 if e not in hit.emails:
                     hit.emails.append(e)
+            if t.get("last_contact"):
+                hit.manual_last = _d(t.get("last_contact"), tz) or hit.manual_last
+            if t.get("next_followup") or t.get("due_date"):
+                hit.override = _d(t.get("next_followup") or t.get("due_date"), tz) or hit.override
+            if t.get("sub") and not hit.sub:
+                hit.sub = t.get("sub")
+            if t.get("trade"):
+                hit.trade = t.get("trade")
+            if t.get("personalization"):
+                hit.personalization = t.get("personalization")
+            if t.get("email_verified") is not None:
+                hit.email_verified = t.get("email_verified")
+            if t.get("found_date") or t.get("date_created"):
+                hit.found_date = _d(t.get("found_date") or t.get("date_created"), tz) or hit.found_date
         else:
-            c = Contact(key=f"clickup:{t['id']}", name=t["name"], type=typ, stage=t["stage"],
-                        emails=t.get("emails"), source="ClickUp", clickup_status=t.get("status"))
+            c = Contact(key=f"clickup:{t['id']}", name=t["name"], type=typ,
+                        company=t.get("company"),
+                        stage=normalize_stage(t.get("stage") or t.get("status"), typ),
+                        emails=emails, source="ClickUp", clickup_status=t.get("status"),
+                        sub=t.get("sub"),
+                        manual_last=_d(t.get("last_contact"), tz),
+                        override=_d(t.get("next_followup") or t.get("due_date"), tz),
+                        trade=t.get("trade"),
+                        personalization=t.get("personalization"),
+                        email_verified=t.get("email_verified"),
+                        found_date=_d(t.get("found_date") or t.get("date_created"), tz))
             contacts.append(c)
             by_name.setdefault(norm_name(c.name), c)
             for e in c.emails:
@@ -165,11 +201,11 @@ def contact_state(c, msgs, cad, today, now):
     total = 1 + followups
     sent = [m for m in msgs if m["direction"] == "sent"]
     recv = [m for m in msgs if m["direction"] == "received"]
-    stage = c.stage if c.stage in STAGES else "Prospect"
-    if stage == "Prospect" and sent:
+    stage = c.stage if c.stage in STAGES else normalize_stage(c.stage)
+    if stage in PRE_CONTACT_STAGES and sent:
         stage = "Contacted"
     rs = (c.reply_status or "").lower()
-    replied = bool(recv) or rs in REPLIED_STATUSES or stage in ("In conversation", "Negotiating", "Deal")
+    replied = bool(recv) or rs in REPLIED_STATUSES or stage in REPLIED_STAGES
     if sent:
         touches = len(sent)
         last_sent = sent[-1]["_dt"].date()
@@ -183,7 +219,12 @@ def contact_state(c, msgs, cad, today, now):
     st = {
         "key": c.key, "name": c.name, "type": c.type, "company": c.company, "stage": stage,
         "crm_stage": c.stage, "reply_status": c.reply_status, "email": c.emails[0] if c.emails else None,
-        "sub": c.sub, "source": c.source, "row": c.row, "clickup_status": c.clickup_status,
+        "sub": c.sub, "trade": getattr(c, "trade", None),
+        "found_date": _ds(getattr(c, "found_date", None)),
+        "personalization": getattr(c, "personalization", None),
+        "email_verified": getattr(c, "email_verified", None),
+        "ready": bool(getattr(c, "personalization", None) and getattr(c, "email_verified", None) is True and c.emails),
+        "source": c.source, "row": c.row, "clickup_status": c.clickup_status,
         "touches": touches, "total_touches": total, "replied": replied,
         "last_contact": _ds(last_contact), "last_sent": _ds(last_sent),
         "last_received": recv[-1]["_dt"].isoformat() if recv else None,
@@ -225,8 +266,14 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
     bm = cfg["benchmarks"]
     target = int(cfg.get("daily_send_target") or 50)
 
-    contacts = build_contacts(crm, clickup, tz)
-    all_msgs = list(messages) + log_messages(crm)
+    live = clickup_live(clickup)
+    use_crm = not live  # ClickUp is the pipeline when the pull succeeded (even if lists are empty)
+    contacts = build_contacts(crm, clickup, tz, use_crm=use_crm)
+    all_msgs = list(messages)
+    if live:
+        all_msgs += clickup_adapter.activity_messages(clickup, cfg)
+    else:
+        all_msgs += log_messages(crm)
     contacts, unmatched = attach_messages(contacts, all_msgs, tz)
     mailboxes = sorted({m["mailbox"] for c in contacts for m in c.msgs})
     sel = [s for s in (selected or []) if s]
@@ -246,7 +293,7 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
     key2c = {c.key: c for c in contacts}
 
     def slim(s, *extra):
-        keys = ["key", "name", "type", "company", "stage", "email", "sub", "owner_mailbox", "last_contact",
+        keys = ["key", "name", "type", "company", "stage", "email", "sub", "trade", "owner_mailbox", "last_contact",
                 "touches", "total_touches", "next_due", "next_step", "due_status", "last_subject"] + list(extra)
         return {k: s.get(k) for k in keys}
 
@@ -267,20 +314,37 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
     # ---------- Insights ----------
     def funnel(kind):
         rows = [s for s in view if s["type"] == kind]
+        n = len(rows)
+        by = Counter(s["stage"] for s in rows)
+
         def reached(s, stage):
-            if stage == "Prospect":
+            if stage == "New":
                 return True
-            if s["stage"] == "Lost":
-                return stage == "Contacted" or (stage == "Replied" and s["replied"])
             if stage == "Replied":
-                return s["replied"]
-            return RANK.get(s["stage"], 0) >= RANK[stage]
-        steps = ["Prospect", "Contacted", "Replied", "In conversation", "Negotiating", "Deal"]
-        return [{"step": st, "count": sum(1 for s in rows if reached(s, st))} for st in steps]
+                if s["replied"]:
+                    return True
+            if s["stage"] == "Lost":
+                return stage == "Prospect"
+            return RANK.get(s["stage"], -1) >= RANK.get(stage, 99)
+
+        out, prev = [], None
+        for st in FUNNEL_STEPS:
+            count = sum(1 for s in rows if reached(s, st))
+            conv_prev = (round(count / prev, 4) if prev else (1 if n else None))
+            # If previous step was 0, conversion is None (not 0/0).
+            if prev == 0:
+                conv_prev = None
+            out.append({
+                "step": st, "count": count, "in_stage": by.get(st, 0),
+                "conv_from_prev": conv_prev,
+                "conv_from_top": (round(count / n, 4) if n else None),
+            })
+            prev = count
+        return {"steps": out, "lost": by.get("Lost", 0), "total": n, "closed": 0}
 
     def rate_block(kind):
         rows = [s for s in view if s["type"] == kind]
-        contacted = [s for s in rows if s["stage"] != "Prospect"]
+        contacted = [s for s in rows if s["stage"] not in PRE_CONTACT_STAGES]
         replied = sum(1 for s in contacted if s["replied"])
         rate = _rate(replied, len(contacted))
         if kind == "creator":
@@ -302,7 +366,7 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
                 "benchmark": {"low": lo, "high": hi, "great": great}, "verdict": verdict, "emails_sent": sent_msgs}
 
     sent_view = [m for m in view_msgs if m["direction"] == "sent"]
-    replied_contacts = sum(1 for s in view if s["replied"] and s["stage"] != "Prospect")
+    replied_contacts = sum(1 for s in view if s["replied"] and s["stage"] not in PRE_CONTACT_STAGES)
     spam = len(sent_view) >= bm["spam_min_sent"] and replied_contacts <= bm["spam_max_replies"]
 
     per_day = Counter(m["_dt"].date() for m in sent_view)
@@ -314,22 +378,23 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
     last7 = sum(per_day.get(today - timedelta(days=i), 0) for i in range(7))
     pace = round(last7 / 5, 1)
     creators_rb, brands_rb = rate_block("creator"), rate_block("brand")
-    obs = _rate(replied_contacts, sum(1 for s in view if s["stage"] != "Prospect"))
-    use_rate = obs if obs is not None and sum(1 for s in view if s["stage"] != "Prospect") >= 50 else (bm["creator_low"] + bm["creator_high"]) / 2
+    n_contacted = sum(1 for s in view if s["stage"] not in PRE_CONTACT_STAGES)
+    obs = _rate(replied_contacts, n_contacted)
+    use_rate = obs if obs is not None and n_contacted >= 50 else (bm["creator_low"] + bm["creator_high"]) / 2
     week_end = today + timedelta(days=7)
     scheduled = sum(1 for s in view for p in s["planned"] if today <= date.fromisoformat(p["date"]) < week_end)
     overdue_n = sum(1 for s in view if s["due_status"] == "overdue")
     projection = {
         "pace_per_day": pace, "sent_last_7d": last7, "projected_sends_next_week": round(pace * 5),
         "projected_new_replies": round(pace * 5 * use_rate, 1), "reply_rate_used": round(use_rate, 4),
-        "rate_basis": "observed" if use_rate == obs else "benchmark (under 50 contacted)",
+        "rate_basis": "observed" if (obs is not None and n_contacted >= 50) else "benchmark (under 50 contacted)",
         "scheduled_followups_next_7d": scheduled, "overdue_followups": overdue_n,
         "target_week": target * 5, "target_week_replies": round(target * 5 * use_rate, 1),
     }
     # Batch send queue: due follow-ups first, then fresh prospects (gate passed, best score first).
     queue = [dict(slim(s), queue_reason="Follow-up " + ("overdue" if s["due_status"] == "overdue" else "due today")) for s in sorted(due, key=lambda s: s["next_due"])]
     # Fresh prospects belong to no mailbox yet, so they are queued whatever the selector says.
-    prospects = [s for s in full if s["stage"] == "Prospect" and s["touches"] == 0]
+    prospects = [s for s in full if s["stage"] in PRE_CONTACT_STAGES and s["touches"] == 0]
     pros_sorted = sorted(prospects, key=lambda s: (not key2c[s["key"]].gate, -(key2c[s["key"]].score or 0),
                                                     0 if s["type"] == "creator" else 1, s["name"].lower()))
     for s in pros_sorted:
@@ -365,6 +430,8 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
             if m["direction"] == "sent":
                 label = "Our reply" if got_reply else step_label(idx, int(cad["followups"]))
                 idx += 0 if got_reply else 1
+            elif m["direction"] == "bounce":
+                label = "Bounce"
             else:
                 label, got_reply = "Reply", True
             d = m["_dt"].date()
@@ -384,13 +451,24 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
                          "events": events})
     cal_rows.sort(key=lambda r: (r["next_due"] or "9999", r["name"].lower()))
     calendar = {"days": days, "rows": cal_rows[:300], "total_rows": len(cal_rows)}
+    week_dates = [_ds(today + timedelta(days=i)) for i in range(7)]
+    week_days = [{"date": d, "weekend": date.fromisoformat(d).weekday() >= 5, "today": d == _ds(today)} for d in week_dates]
+    week_rows = []
+    for row in cal_rows:
+        ev = {d: row["events"].get(d, []) for d in week_dates if row["events"].get(d)}
+        # Surface overdue planned work on today even if the original date is outside the 7 days.
+        if row.get("next_due") and row["next_due"] < _ds(today):
+            ev.setdefault(_ds(today), []).append({"kind": "overdue", "label": "Overdue"})
+        if ev:
+            week_rows.append({**{k: row[k] for k in ("key", "name", "type", "stage", "touches", "total", "next_due")}, "events": ev})
+    calendar_7d = {"days": week_days, "rows": week_rows[:200], "total_rows": len(week_rows)}
 
     # ---------- Leaderboards (always ALL mailboxes) ----------
     lb = {}
     def row(mb):
         return lb.setdefault(mb, {"mailbox": mb, "sent_total": 0, "sent_today": 0, "sent_7d": 0, "received_total": 0,
                                   "contacts_emailed": 0, "replied_contacts": 0, "need_reply": 0, "sla_breached": 0,
-                                  "followups_due": 0})
+                                  "followups_due": 0, "bounces": 0, "over_cap": False})
     for mb in mailboxes:
         row(mb)
     emailed, replied_by = defaultdict(set), defaultdict(set)
@@ -405,6 +483,8 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
                 if (today - m["_dt"].date()).days < 7:
                     r["sent_7d"] += 1
                 emailed[m["mailbox"]].add(c.key)
+            elif m["direction"] == "bounce":
+                r["bounces"] += 1
             else:
                 r["received_total"] += 1
                 if c.key in emailed[m["mailbox"]]:
@@ -417,17 +497,24 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
             r["sla_breached"] += int(s["sla_breached"])
         if s["due_status"] in ("overdue", "today"):
             row(owner or CRM_ONLY)["followups_due"] += 1
+    inbox_cap = int(cfg.get("per_inbox_send_cap") or 35)
     for mb, r in lb.items():
         r["contacts_emailed"] = len(emailed[mb])
         r["replied_contacts"] = len(replied_by[mb])
         r["reply_rate"] = _rate(r["replied_contacts"], r["contacts_emailed"])
+        r["inbox_cap"] = inbox_cap
+        r["over_cap"] = r["sent_today"] > inbox_cap
+        r["bounce_rate"] = _rate(r["bounces"], r["sent_total"]) if r["bounces"] or r["sent_total"] else None
     rows = sorted(lb.values(), key=lambda r: (r["mailbox"] == CRM_ONLY, -r["sent_7d"], -r["sent_total"], -(r["reply_rate"] or 0)))
     for i, r in enumerate([r for r in rows if r["mailbox"] != CRM_ONLY], start=1):
         r["rank"] = i
     num_keys = ["sent_total", "sent_today", "sent_7d", "received_total", "contacts_emailed", "replied_contacts",
-                "need_reply", "sla_breached", "followups_due"]
+                "need_reply", "sla_breached", "followups_due", "bounces"]
     totals = {k: sum(r[k] for r in rows) for k in num_keys}
     totals["reply_rate"] = _rate(totals["replied_contacts"], totals["contacts_emailed"])
+    totals["bounce_rate"] = _rate(totals["bounces"], totals["sent_total"])
+    totals["inbox_cap"] = inbox_cap
+    totals["over_cap"] = sum(1 for r in rows if r.get("over_cap"))
     leaderboards = {"rows": rows, "totals": totals,
                     "cards": {"sent": totals["sent_total"], "sent_7d": totals["sent_7d"],
                               "need_reply": totals["need_reply"], "followups_due": totals["followups_due"]}}
@@ -452,17 +539,18 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
     roster = by_stage([{"name": s["name"], "stage": s["stage"], "sub": s["sub"], "email": s["email"],
                         "last_contact": s["last_contact"], "replied": s["replied"]} for s in full if s["type"] == "creator"])
     companies = {}
-    for b in crm.get("brands", []):
-        name = b.get("brand") or b.get("contact")
-        cur = companies.get(name)
-        stg = b["stage"] if b["stage"] in STAGES else "Prospect"
-        def score(x):
-            return 99 if x == "Deal" else (-1 if x == "Lost" else RANK.get(x, 0))
-        if cur is None or score(stg) > score(cur["stage"]):
-            companies[name] = {"name": name, "stage": stg, "category": b.get("category"),
-                               "contacts": (cur or {}).get("contacts", 0)}
-        if b.get("row_type") == "Contact":
-            companies[name]["contacts"] = companies[name].get("contacts", 0) + 1
+    def score(x):
+        return 99 if x == "Won" else (-1 if x == "Lost" else RANK.get(x, 0))
+    if use_crm:
+        for b in crm.get("brands", []):
+            name = b.get("brand") or b.get("contact")
+            cur = companies.get(name)
+            stg = b["stage"] if b["stage"] in STAGES else normalize_stage(b["stage"])
+            if cur is None or score(stg) > score(cur["stage"]):
+                companies[name] = {"name": name, "stage": stg, "category": b.get("category"),
+                                   "contacts": (cur or {}).get("contacts", 0)}
+            if b.get("row_type") == "Contact":
+                companies[name]["contacts"] = companies[name].get("contacts", 0) + 1
     for b in full:
         if b["type"] != "brand":
             continue
@@ -474,67 +562,158 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
     brand_pipe = by_stage(list(companies.values()))
     cut_rate = float(crm.get("settings", {}).get("agency_cut") or cfg.get("agency_cut") or 0.2)
     deals = []
-    for d in crm.get("deals", []):
-        price = d.get("creator_price") or 0
-        cut = d.get("cut") if d.get("cut") is not None else round(price * cut_rate, 2)
-        total = d.get("brand_total") if d.get("brand_total") is not None else price + cut
-        stage = d.get("stage") or "Negotiating"
-        paid = (d.get("payment") or "").lower() == "paid" or stage == "Paid"
-        dl = _d(d.get("deadline"), tz)
-        deals.append({**{k: d.get(k) for k in ("brand", "creators", "brief", "usage", "delivered", "payment")},
-                      "stage": stage, "creator_price": price, "cut": cut, "brand_total": total, "paid": paid,
-                      "open": stage not in ("Paid", "Lost") and not (paid and (d.get("delivered") or "").lower() == "yes"),
-                      "deadline": _ds(dl), "days_left": (dl - today).days if dl else None, "source": "CRM"})
+    if use_crm:
+        for d in crm.get("deals", []):
+            price = d.get("creator_price") or 0
+            cut = d.get("cut") if d.get("cut") is not None else round(price * cut_rate, 2)
+            total = d.get("brand_total") if d.get("brand_total") is not None else price + cut
+            stage = d.get("stage") or "Negotiating"
+            paid = (d.get("payment") or "").lower() == "paid" or stage == "Paid"
+            dl = _d(d.get("deadline"), tz)
+            deals.append({**{k: d.get(k) for k in ("brand", "creators", "brief", "usage", "delivered", "payment")},
+                          "stage": stage, "creator_price": price, "cut": cut, "brand_total": total, "paid": paid,
+                          "open": deal_is_open(stage, paid=paid, delivered=d.get("delivered") or ""),
+                          "deadline": _ds(dl), "days_left": (dl - today).days if dl else None, "source": "CRM"})
     have = {(d.get("brand") or "").lower() for d in deals if d.get("brand")}
-    for t in (clickup or {}).get("tasks", []):
-        if t.get("type") != "deal":
-            continue
-        name = t.get("name") or "Untitled"
-        if name.lower() in have:
-            continue
-        stage = t.get("stage") or "Negotiating"
-        if stage not in STAGES:
-            stage = "Negotiating"
-        deals.append({"brand": name, "creators": "", "brief": "", "usage": "", "delivered": "",
-                      "payment": "", "stage": stage, "creator_price": 0, "cut": 0, "brand_total": 0,
-                      "paid": False, "open": stage not in ("Paid", "Lost"), "deadline": None,
-                      "days_left": None, "source": "ClickUp", "clickup_status": t.get("status")})
-        have.add(name.lower())
+    if live:
+        for t in (clickup or {}).get("tasks", []):
+            if t.get("type") != "deal":
+                continue
+            name = t.get("brand") or t.get("name") or "Untitled"
+            if name.lower() in have:
+                continue
+            price = t.get("creator_price") or 0
+            cut = t.get("cut") if t.get("cut") is not None else round((price or 0) * cut_rate, 2)
+            total = t.get("brand_total") if t.get("brand_total") is not None else (price or 0) + cut
+            stage = t.get("stage") or "Negotiating"
+            payment = t.get("payment") or ""
+            paid = (payment or "").lower() == "paid" or stage == "Paid"
+            dl = _d(t.get("deadline") or t.get("due_date"), tz)
+            deals.append({"brand": name, "creators": t.get("creators") or "",
+                          "brief": t.get("brief") or "", "usage": t.get("usage") or "",
+                          "delivered": t.get("delivered") or "", "payment": payment,
+                          "stage": stage, "creator_price": price or 0, "cut": cut or 0,
+                          "brand_total": total or 0, "paid": paid,
+                          "open": deal_is_open(stage, paid=paid, delivered=t.get("delivered") or ""),
+                          "deadline": _ds(dl), "days_left": (dl - today).days if dl else None,
+                          "source": "ClickUp", "clickup_status": t.get("status"), "url": t.get("url")})
+            have.add(name.lower())
     open_deals = [d for d in deals if d["open"]]
+    trade_rows = [s for s in full if s.get("trade")]
+    by_trade = {}
+    if trade_rows:
+        for srow in trade_rows:
+            by_trade.setdefault(srow["trade"], {"trade": srow["trade"], "creators": 0, "brands": 0})
+            if srow["type"] == "creator":
+                by_trade[srow["trade"]]["creators"] += 1
+            elif srow["type"] == "brand":
+                by_trade[srow["trade"]]["brands"] += 1
     pipeline = {
         "creators_by_stage": {k: len(v) for k, v in roster.items()},
         "creator_roster": roster,
         "brands_by_stage": {k: len(v) for k, v in brand_pipe.items()},
         "brand_pipeline": brand_pipe,
         "creators_by_sub": dict(Counter((s["sub"] or "Unassigned") for s in full if s["type"] == "creator").most_common()),
+        "by_trade": sorted(by_trade.values(), key=lambda x: -(x["creators"] + x["brands"])) if by_trade else [],
         "deals": deals, "open_deals": len(open_deals),
         "open_deal_value": round(sum(d["brand_total"] for d in open_deals), 2),
-        "total_deal_value": round(sum(d["brand_total"] for d in deals if d["stage"] != "Lost"), 2),
+        "total_deal_value": round(sum(d["brand_total"] for d in deals if d["stage"] not in ("Lost", "Closed")), 2),
         "revenue_paid": round(sum(d["cut"] for d in deals if d["paid"]), 2),
-        "revenue_unpaid": round(sum(d["cut"] for d in deals if not d["paid"] and d["stage"] != "Lost"), 2),
+        "revenue_unpaid": round(sum(d["cut"] for d in deals if not d["paid"] and d["stage"] not in ("Lost", "Closed")), 2),
         "upcoming_deadlines": sorted([d for d in open_deals if d["deadline"]], key=lambda d: d["deadline"])[:20],
         "agency_cut": cut_rate,
     }
 
+    bounce_msgs = [m for m in view_msgs if m.get("direction") == "bounce"]
+    cu_bounce = any((t.get("bounced") or t.get("direction") == "bounce")
+                    for t in (clickup or {}).get("tasks", [])
+                    if t.get("type") in ("outreach", "activity"))
+    bounce_available = bool(bounce_msgs or cu_bounce)
+    bounce_rate = _rate(len(bounce_msgs), len(sent_view)) if bounce_available and sent_view else (0 if bounce_available and not bounce_msgs else None)
+    bounce_max = float(cfg.get("bounce_rate_max") or 0.03)
+    bounce_warning = bounce_rate is not None and bounce_rate > bounce_max
+
+    contacts_by_stage = {st: sum(1 for s in view if s["stage"] == st) for st in STAGES}
+    overall_rate = _rate(
+        (creators_rb["replied"] or 0) + (brands_rb["replied"] or 0),
+        (creators_rb["contacted"] or 0) + (brands_rb["contacted"] or 0),
+    )
     kpis = {
         "replies_waiting": len(waiting), "sla_breached": sum(1 for s in waiting if s["sla_breached"]),
         "followups_due_today": sum(1 for s in view if s["due_status"] == "today"),
         "followups_overdue": overdue_n, "final_due": len(final_due),
         "sent_today": sent_today, "daily_target": target, "sent_7d": last7,
         "creator_reply_rate": creators_rb["rate"], "brand_reply_rate": brands_rb["rate"],
+        "reply_rate": overall_rate,
         "open_deals": len(open_deals), "revenue_unpaid": pipeline["revenue_unpaid"],
-        "revenue_paid": pipeline["revenue_paid"], "contacts": len(view),
+        "revenue_paid": pipeline["revenue_paid"],
+        "revenue": round(pipeline["revenue_paid"] + pipeline["revenue_unpaid"], 2),
+        "contacts": len(view),
+        "contacts_by_stage": contacts_by_stage,
+        "creators": sum(1 for s in view if s["type"] == "creator"),
+        "brands": sum(1 for s in view if s["type"] == "brand"),
+        "found_today": sum(1 for s in view if s.get("found_date") == _ds(today)),
+        "find_target": int(cfg.get("daily_find_target") or 50),
+        "inbox_cap": int(cfg.get("per_inbox_send_cap") or 35),
+        "bounce_rate": bounce_rate, "bounce_rate_max": bounce_max,
+        "bounce_warning": bounce_warning, "bounce_available": bounce_available,
+        "bounces": len(bounce_msgs),
+        "inboxes_over_cap": sum(1 for r in (leaderboards.get("rows") or []) if r.get("over_cap")),
+        "ready_fields_present": any(s.get("personalization") not in (None, "") or s.get("email_verified") is not None for s in full),
+        "ready_for_outreach": sum(1 for s in view if s.get("ready")),
+    }
+    n_creator_tasks = sum(1 for t in (clickup or {}).get("tasks", []) if t.get("type") == "creator")
+    n_brand_tasks = sum(1 for t in (clickup or {}).get("tasks", []) if t.get("type") == "brand")
+    n_deal_tasks = sum(1 for t in (clickup or {}).get("tasks", []) if t.get("type") == "deal")
+    starting_fresh = live and n_creator_tasks == 0 and n_brand_tasks == 0 and n_deal_tasks == 0
+    closed_n = int((clickup or {}).get("closed_count") or 0)
+    empty = {}
+    if starting_fresh or (live and n_creator_tasks == 0):
+        empty["creators"] = "Starting fresh: add creators in ClickUp > Rizq Creation > Creators"
+    if starting_fresh or (live and n_brand_tasks == 0):
+        empty["brands"] = "Starting fresh: add brands in ClickUp > Rizq Creation > Brands"
+    if starting_fresh or (live and n_deal_tasks == 0):
+        empty["deals"] = "Starting fresh: add deals in ClickUp > Rizq Creation > Deals"
+    if not waiting and not fu_due and not final_due:
+        empty["queue"] = ("Nothing in today's queue. When a creator replies or a follow-up comes due, it will show up here."
+                          if not starting_fresh else
+                          "Starting fresh: today's queue fills once you add creators in ClickUp > Rizq Creation > Creators and outreach begins.")
+    if not todays:
+        empty["activity"] = "No activity yet. The Activity Log in ClickUp will appear here once entries are added."
+    if not calendar_7d["rows"]:
+        empty["calendar"] = "The 7-day cadence calendar will fill in as you send emails and log activity."
+    source = "clickup" if live else "backup"
+    meta = {
+        "source": source,
+        "starting_fresh": starting_fresh,
+        "empty": empty,
+        "stages": STAGES,
+        "funnel_steps": FUNNEL_STEPS,
+        "closed_count": closed_n,
+        "closed_tasks": (clickup or {}).get("closed_tasks") or [],
+        "backup_label": None if live else "Showing the workbook backup because ClickUp is unreachable.",
+        "sources": {
+            "clickup": "connected" if live else ("error" if (clickup and clickup.get("ok") is False) else "off"),
+            "inbox": "connected" if any(m.get("source") in ("gmail", "csv") for m in messages) else "idle",
+            "backup": "idle" if live else "in_use",
+        },
     }
     return {
         "generated_at": now.isoformat(), "today": _ds(today), "timezone": str(tz),
         "selected_mailboxes": sel, "mailboxes": mailboxes, "cadence": cad,
         "kpis": kpis, "action_items": action, "insights": insights, "calendar": calendar,
+        "calendar_7d": calendar_7d,
         "leaderboards": leaderboards, "todays_log": todays, "pipeline": pipeline,
+        "meta": meta,
         "data_notes": {"unmatched_messages": unmatched, "crm_file": crm.get("file"),
-                       "creators": len(crm.get("creators", [])), "brand_rows": len(crm.get("brands", [])),
-                       "log_rows": len(crm.get("log", [])), "deal_rows": len(crm.get("deals", [])),
+                       "creators": 0 if live else len(crm.get("creators", [])),
+                       "brand_rows": 0 if live else len(crm.get("brands", [])),
+                       "log_rows": 0 if live else len(crm.get("log", [])),
+                       "deal_rows": len(deals),
                        "clickup_tasks": len((clickup or {}).get("tasks", [])),
-                       "clickup_lists": (clickup or {}).get("lists") or []},
+                       "clickup_lists": (clickup or {}).get("lists") or [],
+                       "pipeline_source": source,
+                       "workbook_ignored": live},
     }
 
 

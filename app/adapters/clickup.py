@@ -1,53 +1,84 @@
-"""ClickUp adapter (read-only). Free plan includes the API.
+"""ClickUp adapter (read-only). Source of truth: Team Space > Rizq Creation folder only.
 
-The token lives only in the local .env as CLICKUP_API_TOKEN (paste it in Settings, or
-set the env var). It is never written to config.json, the repo, or API responses.
+Lists (Crew Manager, Dec 6 2026):
+  Creators 901423439770, Brands 901423439771, Deals 901423439772, Activity Log 901423439773
+Older lists are being archived and are never pulled. The dashboard never writes to ClickUp.
 
-When no list IDs are set, lists are auto-discovered from the workspace. List or folder
-names containing creator/influencer, brand, deal or outreach/activity are mapped to a
-type. If a Rizq Creation folder or space is present, only those lists are used (so older
-research/outreach lists in other spaces are not mixed into a clean-slate dashboard).
-Empty lists are fine. Tasks that match a CRM row by email or name fill in gaps;
-unmatched creator/brand tasks are added as contacts. Deal tasks are added to the deals
-tab. Outreach/activity-log tasks are counted but not turned into contacts.
-
-The dashboard never creates or changes anything in ClickUp.
+The token lives only in the local .env as CLICKUP_API_TOKEN. It is never written to
+config.json, the repo, or API responses.
 """
-import os
-import re
-import tempfile
+import json, os, re, tempfile, time
+from datetime import datetime, timezone
+
 import requests
 
 from ..util import emails_in
-from ..config import ROOT
+from ..config import ROOT, CACHE_DIR
+from ..stages import normalize_stage, is_closed_status
 
 NAME = "ClickUp"
 API = "https://api.clickup.com/api/v2"
 ENV_KEY = "CLICKUP_API_TOKEN"
+CACHE_FILE = CACHE_DIR / "clickup-cache.json"
 
-# List/folder/space names that are research inboxes or ClickUp templates, not CRM lists.
-_SKIP = ("cluster", "scaping", "scrape", "scraping", "get started")
-_SKIP_EXACT = ("project 1", "project 2")
+# Canonical lists — the only source. Folder id is recorded for docs, not walked at runtime.
+RIZQ_FOLDER = {"id": "901415387103", "name": "Rizq Creation", "space": "Team Space"}
+RIZQ_LISTS = [
+    {"id": "901423439770", "name": "Creators", "type": "creator",
+     "folder": "Rizq Creation", "space": "Team Space"},
+    {"id": "901423439771", "name": "Brands", "type": "brand",
+     "folder": "Rizq Creation", "space": "Team Space"},
+    {"id": "901423439772", "name": "Deals", "type": "deal",
+     "folder": "Rizq Creation", "space": "Team Space"},
+    {"id": "901423439773", "name": "Activity Log", "type": "outreach",
+     "folder": "Rizq Creation", "space": "Team Space"},
+]
 
-# Extra status names seen in Arman's workspace, merged with config.clickup_status_map.
-STATUS_DEFAULTS = {
-    "to do": "Prospect", "todo": "Prospect", "backlog": "Prospect",
-    "not contacted": "Prospect", "prospect": "Prospect", "research brands": "Prospect",
-    "drafted": "Prospect", "reach out / drafted": "Prospect", "planning": "Prospect",
-    "need review": "Prospect", "need to reach": "Prospect", "qualified": "Prospect",
-    "contacted": "Contacted", "reached out": "Contacted", "initial email sent": "Contacted",
-    "follow up": "Contacted", "fu1": "Contacted", "fu2": "Contacted", "fu3": "Contacted",
-    "fu4": "Contacted", "final one": "Contacted", "never replied": "Contacted",
-    "first follow-up pending": "Contacted", "second follow-up pending": "Contacted",
-    "third follow-up pending": "Contacted", "fourth follow-up pending": "Contacted",
-    "in progress": "In conversation", "in coverstion": "In conversation",
-    "in conversation": "In conversation", "works with ma": "In conversation",
-    "negotiating": "Negotiating", "developing contract": "Negotiating",
-    "contract": "Negotiating", "looking for influncers": "Negotiating",
-    "deal": "Deal", "locked": "Deal", "lock $$🤝": "Deal", "🤝 deal 🤝": "Deal",
-    "launching campaign": "Deal", "campaign complete": "Deal", "active campaign": "Deal",
-    "active partner agency": "Lost", "not interested": "Lost", "went cold": "Lost",
-    "not now": "Lost", "stopped": "Lost", "cancelled": "Lost",
+# Default custom-field name candidates. Crew Manager has not posted field names yet;
+# once they do, set clickup_fields in config.json (exact names win, these remain fallbacks).
+DEFAULT_FIELDS = {
+    "creator": {
+        "email": ["Email", "Notes and othere Emails", "Video email", "Alt emails"],
+        "sub_niche": ["Sub-niche", "Content sub-niche", "Niche", "Category"],
+        "trade": ["Trade", "Sub-niche", "Content sub-niche"],
+        "last_contact": ["Last contact", "Last contacted", "Date contacted"],
+        "next_followup": ["Next follow-up", "Next follow up", "Follow-up date"],
+        "personalization": ["Personalization", "Personalization line", "Opener", "Custom line"],
+        "email_verified": ["Verified email", "Email verified", "Verified"],
+        "found_date": ["Date found", "Found date", "Added"],
+    },
+    "brand": {
+        "email": ["Email", "Notes and othere Emails"],
+        "category": ["Category", "Brand CTG", "Trade"],
+        "company": ["Brand", "Company", "Brand Name"],
+        "trade": ["Trade", "Category", "Brand CTG"],
+        "last_contact": ["Last contact", "Last contacted", "Date pitched", "Date contacted"],
+        "next_followup": ["Next follow-up", "Next follow up"],
+        "personalization": ["Personalization", "Personalization line", "Opener", "Custom line"],
+        "email_verified": ["Verified email", "Email verified", "Verified"],
+        "found_date": ["Date found", "Found date", "Added"],
+    },
+    "deal": {
+        "brand": ["Brand", "Brand Name", "Company"],
+        "creators": ["Creators", "Creator"],
+        "creator_price": ["Creator price", "Lock Rate", "Price"],
+        "cut": ["Agency cut", "Cut"],
+        "brand_total": ["Brand total", "Value", "Deal value", "Total"],
+        "deadline": ["Deadline", "Due", "Due date"],
+        "delivered": ["Delivered"],
+        "payment": ["Payment", "Paid"],
+        "brief": ["Brief"],
+        "usage": ["Usage"],
+    },
+    "outreach": {
+        "date": ["Date", "Sent", "Contact date", "Activity date"],
+        "direction": ["Direction", "Type"],
+        "contact": ["Contact", "Name", "Creator", "Brand"],
+        "contact_email": ["Email", "Contact email"],
+        "subject": ["Subject"],
+        "step": ["Step", "Follow-up"],
+        "bounce": ["Bounce", "Bounced", "Bounce status"],
+    },
 }
 
 
@@ -64,10 +95,11 @@ def token_set():
 
 
 def classify_list(name, folder="", space=""):
-    """Return 'creator', 'brand', 'deal', 'outreach', or None if this list should be ignored."""
+    """Kept for tests and any future override lists. Live pulls use RIZQ_LISTS only."""
     n, f, sp = _norm(name), _norm(folder), _norm(space)
-    blob = " ".join((n, f, sp))
-    if any(k in blob for k in _SKIP) or n in _SKIP_EXACT:
+    if any(k in " ".join((n, f, sp)) for k in ("cluster", "scaping", "scrape", "scraping", "get started")):
+        return None
+    if n in ("project 1", "project 2"):
         return None
 
     def typ(s):
@@ -89,39 +121,92 @@ def is_rizq(folder="", space=""):
 
 
 def pick_lists(candidates):
-    """Prefer lists in a Rizq Creation folder/space when any exist."""
-    classified = [c for c in candidates if c.get("type")]
-    rizq = [c for c in classified if is_rizq(c.get("folder"), c.get("space"))]
-    return rizq if rizq else classified
+    """Only lists in the Rizq Creation folder/space. Never fall back to archived lists."""
+    return [c for c in candidates if c.get("type") and is_rizq(c.get("folder"), c.get("space"))]
 
 
 def map_stage(status, typ="creator", smap=None):
-    """Map a ClickUp status name to a CRM pipeline stage."""
-    s = _norm(status)
-    merged = dict(STATUS_DEFAULTS)
-    merged.update({_norm(k): v for k, v in (smap or {}).items()})
-    if typ == "deal":
-        if s in ("complete", "done", "closed") or "lock" in s or "deal" in s or "campaign" in s:
-            return "Deal"
-        if s in merged and merged[s] in ("Lost", "Deal", "Negotiating", "In conversation"):
-            return merged[s]
-        if any(k in s for k in ("not interested", "went cold", "not now", "stopped", "cancel")):
-            return "Lost"
-        return "Negotiating"
-    if s in merged:
-        return merged[s]
-    if "lock" in s or "deal" in s or "campaign" in s:
-        return "Deal"
-    if any(k in s for k in ("not interested", "went cold", "not now", "stopped", "cancel")):
-        return "Lost"
-    if "negotiat" in s or "contract" in s:
-        return "Negotiating"
-    if "conversation" in s or "coverstion" in s:
-        return "In conversation"
-    if s.startswith("fu") or "follow" in s or "contacted" in s or "reached out" in s \
-            or "email sent" in s or "final" in s or "never replied" in s:
-        return "Contacted"
-    return "Prospect"
+    return normalize_stage(status, typ, smap)
+
+
+def field_map(cfg, typ):
+    """Merge defaults with config.clickup_fields[typ] (config names come first)."""
+    out = {k: list(v) for k, v in (DEFAULT_FIELDS.get(typ) or {}).items()}
+    over = ((cfg or {}).get("clickup_fields") or {}).get(typ) or {}
+    for k, v in over.items():
+        names = [v] if isinstance(v, str) else list(v or [])
+        # configured names first, then defaults not already listed
+        seen = {_norm(n) for n in names}
+        out[k] = names + [n for n in (out.get(k) or []) if _norm(n) not in seen]
+    return out
+
+
+def pick_field(fields, names):
+    """Return the first non-empty custom field whose name matches (exact, then contains)."""
+    if not fields or not names:
+        return None
+    if isinstance(names, str):
+        names = [names]
+    want = [_norm(n) for n in names if n]
+    items = fields.items() if isinstance(fields, dict) else []
+    exact, fuzzy = {}, []
+    for name, val in items:
+        if val in (None, "", [], {}):
+            continue
+        plain = _plain_cf(val)
+        if plain in (None, ""):
+            continue
+        key = _norm(name)
+        exact[key] = plain
+        fuzzy.append((key, plain))
+    for w in want:
+        if w in exact:
+            return exact[w]
+    for w in want:
+        for key, plain in fuzzy:
+            if w and (w in key or key in w):
+                return plain
+    return None
+
+
+def _plain_cf(val):
+    """Turn a ClickUp custom-field value into a useful scalar (no option-id dumps)."""
+    if val is None or val == "":
+        return None
+    if isinstance(val, (int, float, bool)):
+        return val
+    if isinstance(val, str):
+        return val.strip() or None
+    if isinstance(val, dict):
+        for k in ("value", "name", "email", "url", "formatted"):
+            if val.get(k) not in (None, ""):
+                return _plain_cf(val[k])
+        return None
+    if isinstance(val, list):
+        parts = [str(_plain_cf(x)) for x in val if _plain_cf(x) not in (None, "")]
+        return ", ".join(parts) or None
+    return str(val)
+
+
+def _ms_or_iso(val):
+    """ClickUp dates are often millisecond timestamps."""
+    if val in (None, ""):
+        return None
+    if isinstance(val, (int, float)) or (isinstance(val, str) and val.isdigit()):
+        try:
+            ms = int(val)
+            if ms > 1e12:
+                ms //= 1  # already ms
+            elif ms > 1e9:
+                ms *= 1000
+            else:
+                return None
+            return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).isoformat(timespec="seconds")
+        except (ValueError, OverflowError, OSError):
+            return None
+    if isinstance(val, str):
+        return val.strip() or None
+    return None
 
 
 def _write_env_token(token):
@@ -161,7 +246,6 @@ def _write_env_token(token):
 
 
 def clear_token():
-    """Remove the token from .env and the process environment."""
     path = ROOT / ".env"
     if path.exists():
         lines = []
@@ -178,7 +262,6 @@ def clear_token():
 
 
 def set_token(token):
-    """Validate a personal token against ClickUp, then save it to the local .env only."""
     token = (token or "").strip()
     if not token:
         raise ValueError("Paste a ClickUp API token first")
@@ -196,10 +279,25 @@ def set_token(token):
 
 
 def _get(path, token=None, params=None, timeout=30):
-    r = requests.get(API + path, headers={"Authorization": token or _token()},
-                     params=params or {}, timeout=timeout)
-    r.raise_for_status()
-    return r.json()
+    """GET with a few retries on 429. Never logs the Authorization header."""
+    last = None
+    for attempt in range(5):
+        r = requests.get(API + path, headers={"Authorization": token or _token()},
+                         params=params or {}, timeout=timeout)
+        if r.status_code in (429, 502, 503, 504):
+            wait = r.headers.get("Retry-After")
+            try:
+                wait = int(float(wait))
+            except (TypeError, ValueError):
+                wait = 2 ** attempt
+            time.sleep(min(max(wait, 1), 30))
+            last = r
+            continue
+        r.raise_for_status()
+        return r.json()
+    if last is not None:
+        last.raise_for_status()
+    raise RuntimeError("ClickUp rate limit: too many retries")
 
 
 def test(cfg=None):
@@ -207,153 +305,263 @@ def test(cfg=None):
     return (r.get("user") or {}).get("username")
 
 
-def discover_lists(token=None):
-    """Walk every space (read-only) and return classified list dicts (used + others)."""
-    token = token or _token()
-    found = []
-    teams = _get("/team", token).get("teams") or []
-    for team in teams:
-        spaces = _get(f"/team/{team['id']}/space", token, {"archived": "false"}).get("spaces") or []
-        for sp in spaces:
-            folders = _get(f"/space/{sp['id']}/folder", token, {"archived": "false"}).get("folders") or []
-            for fo in folders:
-                lists = _get(f"/folder/{fo['id']}/list", token, {"archived": "false"}).get("lists") or []
-                for li in lists:
-                    found.append(_list_row(li, fo.get("name"), sp.get("name")))
-            loose = _get(f"/space/{sp['id']}/list", token, {"archived": "false"}).get("lists") or []
-            for li in loose:
-                found.append(_list_row(li, "", sp.get("name")))
-    used = pick_lists(found)
-    used_ids = {c["id"] for c in used}
-    others = [c for c in found if c.get("type") and c["id"] not in used_ids]
-    skipped = [c for c in found if not c.get("type")]
-    return used, others, skipped
-
-
-def _list_row(li, folder, space):
-    name = li.get("name") or ""
-    typ = classify_list(name, folder, space)
-    count = li.get("task_count")
-    try:
-        count = int(count) if count is not None else 0
-    except (TypeError, ValueError):
-        count = 0
-    return {
-        "id": str(li.get("id") or ""),
-        "name": name,
-        "type": typ,
-        "folder": folder or "",
-        "space": space or "",
-        "task_count": count,
-    }
-
-
 def resolve_lists(cfg, discovered=None):
-    """Lists to pull: explicit Settings IDs, otherwise auto-discovered.
+    """Always the Rizq Creation lists, unless Settings names a non-empty override.
 
-    `discovered` is (used, others, skipped) from discover_lists(); pass it in tests to skip the API.
+    `discovered` is ignored for the default path (we do not walk the workspace).
+    It is still accepted so older tests can pass a stub.
     """
     s = (cfg or {}).get("sources", {}).get("clickup") or {}
     configured = [l for l in (s.get("lists") or []) if str(l.get("id") or "").strip()]
-    auto = s.get("auto_discover", True)
-    if discovered is None and (auto or configured):
-        found, others, skipped = discover_lists()
-    elif discovered is None:
-        found, others, skipped = [], [], []
-    else:
-        found, others, skipped = discovered
-    inventory = list(found) + list(others) + list(skipped)
-    by_id = {d["id"]: d for d in inventory if d.get("id")}
+    base = [dict(x) for x in RIZQ_LISTS]
+    by_id = {x["id"]: x for x in base}
     if configured:
         used = []
         for l in configured:
             lid = str(l["id"]).strip()
-            typ = l.get("type") or (by_id.get(lid) or {}).get("type") or "creator"
-            row = dict(by_id.get(lid) or {"id": lid, "name": lid, "folder": "", "space": "", "task_count": None})
-            row["type"] = typ
+            row = dict(by_id.get(lid) or {"id": lid, "name": l.get("name") or lid,
+                                          "folder": "", "space": "", "task_count": None})
+            row["type"] = l.get("type") or row.get("type") or classify_list(row.get("name"), row.get("folder"), row.get("space")) or "creator"
             row["source"] = "config"
             used.append(row)
-        used_ids = {u["id"] for u in used}
-        others = [c for c in found + others if c["id"] not in used_ids]
-        return used, others, skipped
-    if not auto:
-        return [], others, skipped
-    used = []
-    for row in found:
-        row = dict(row)
-        row["source"] = "auto"
-        used.append(row)
-    return used, others, skipped
+        return used, [], []
+    for row in base:
+        row["source"] = "rizq"
+        row.setdefault("task_count", None)
+    return base, [], []
+
+
+def _load_cache():
+    try:
+        if CACHE_FILE.exists():
+            return json.loads(CACHE_FILE.read_text())
+    except Exception:
+        return {}
+    return {}
+
+
+def _save_cache(payload):
+    try:
+        CACHE_DIR.mkdir(exist_ok=True)
+        tmp = CACHE_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, default=str))
+        os.replace(tmp, CACHE_FILE)
+    except Exception:
+        pass
 
 
 def status(cfg):
     s = cfg["sources"]["clickup"]
     if not s.get("enabled"):
-        return {"state": "off", "detail": "Off (optional)", "token_set": token_set()}
+        return {"state": "off", "detail": "Off", "token_set": token_set()}
     if not token_set():
         return {"state": "not_connected", "token_set": False,
                 "detail": "Add a ClickUp API token in Settings (ClickUp > avatar > Settings > Apps > API Token)."}
-    try:
-        used, others, _skipped = resolve_lists(cfg)
-        n_tasks = sum(int(l["task_count"] or 0) for l in used)
-        names = ", ".join(
-            (l.get("folder") + "/" if l.get("folder") else "") + (l.get("name") or l["id"])
-            for l in used
-        ) or "no matching lists"
-        if not used:
-            detail = "ClickUp connected, no matching lists yet. Add list IDs in Settings or create Creators/Brands/Deals lists."
-        else:
-            detail = f"ClickUp connected, {n_tasks} task{'s' if n_tasks != 1 else ''} from {len(used)} list{'s' if len(used) != 1 else ''} ({names})"
-        return {
-            "state": "connected", "token_set": True, "detail": detail,
-            "tasks": n_tasks, "auto_discover": s.get("auto_discover", True),
-            "lists": used, "other_lists": others,
-        }
-    except Exception as e:
-        # Never include request headers or token-like strings in the detail.
-        msg = re.sub(r"pk_[A-Za-z0-9]+", "pk_…", str(e))
-        return {"state": "error", "token_set": True, "detail": f"ClickUp error: {msg}"}
+    used, _, _ = resolve_lists(cfg)
+    cache = _load_cache()
+    cached_lists = {str(l.get("id")): l for l in (cache.get("lists") or [])}
+    for lst in used:
+        lst.setdefault("task_count", None)
+        hit = cached_lists.get(lst["id"])
+        if hit and hit.get("task_count") is not None:
+            lst["task_count"] = hit["task_count"]
+    n_tasks = sum(int(l.get("task_count") or 0) for l in used)
+    names = ", ".join((l.get("folder") + "/" if l.get("folder") else "") + (l.get("name") or l["id"]) for l in used)
+    if cache.get("at"):
+        detail = f"ClickUp connected, {n_tasks} task{'s' if n_tasks != 1 else ''} from {len(used)} list{'s' if len(used) != 1 else ''} ({names})"
+    else:
+        detail = f"ClickUp connected to Rizq Creation ({names}). Press Get Report to sync."
+    closed = cache.get("closed_count") or 0
+    out = {
+        "state": "connected", "token_set": True, "detail": detail,
+        "tasks": n_tasks if cache else None, "lists": used, "other_lists": [],
+        "folder": RIZQ_FOLDER["name"], "cached_at": cache.get("at"),
+        "closed_count": closed,
+    }
+    if closed:
+        out["detail"] += f" · warning: {closed} task(s) in Closed (should be empty; counted as Lost)"
+    return out
 
 
 def fetch(cfg):
-    s = cfg["sources"]["clickup"]
-    smap = {k.lower(): v for k, v in cfg.get("clickup_status_map", {}).items()}
-    used, others, _skipped = resolve_lists(cfg)
-    tasks = []
+    """Pull only the four Rizq Creation lists. Empty lists are a successful zero, not an error."""
+    smap = {k.lower(): v for k, v in (cfg.get("clickup_status_map") or {}).items()}
+    used, _, _ = resolve_lists(cfg)
+    tasks, closed, closed_items, list_errors = [], 0, [], []
     for lst in used:
         lid, ltype = lst["id"], lst.get("type") or "creator"
-        if not lid:
-            continue
+        fmap = field_map(cfg, "outreach" if ltype in ("outreach", "activity") else ltype)
         page, fetched = 0, 0
-        while True:
-            data = _get(f"/list/{lid}/task", params={
-                "page": page, "include_closed": "true", "subtasks": "true",
-            }, timeout=60)
-            batch = data.get("tasks") or []
-            for t in batch:
-                tasks.append(_task_row(t, lid, ltype, smap))
-            fetched += len(batch)
-            if len(batch) < 100 or data.get("last_page"):
-                break
-            page += 1
-        lst["task_count"] = fetched
-    return {"tasks": tasks, "lists": used, "other_lists": others,
-            "auto_discover": s.get("auto_discover", True)}
+        try:
+            while True:
+                data = _get(f"/list/{lid}/task", params={
+                    "page": page, "include_closed": "true", "subtasks": "true",
+                }, timeout=60)
+                batch = data.get("tasks") or []
+                for t in batch:
+                    row = _task_row(t, lid, ltype, smap, fmap)
+                    tasks.append(row)
+                    if is_closed_status(row.get("status")):
+                        closed += 1
+                        closed_items.append({"id": row.get("id"), "name": row.get("name"),
+                                             "list": lst.get("name"), "type": ltype})
+                fetched += len(batch)
+                if len(batch) < 100 or data.get("last_page"):
+                    break
+                page += 1
+            lst["task_count"] = fetched
+            lst["ok"] = True
+        except Exception as e:
+            msg = re.sub(r"pk_[A-Za-z0-9]+", "pk_…", str(e))
+            lst["ok"] = False
+            lst["error"] = msg
+            lst.setdefault("task_count", None)
+            list_errors.append({"list": lst.get("name") or lid, "error": msg})
+    if list_errors and len(list_errors) == len(used):
+        raise RuntimeError("ClickUp unreachable: " + "; ".join(e["list"] + ": " + e["error"] for e in list_errors))
+    payload = {
+        "ok": True, "tasks": tasks, "lists": used, "other_lists": [],
+        "folder": RIZQ_FOLDER["name"], "closed_count": closed, "closed_tasks": closed_items,
+        "source": "rizq_creation",
+        "list_errors": list_errors,
+    }
+    _save_cache({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                 "lists": used, "closed_count": closed, "tasks": len(tasks)})
+    return payload
 
 
-def _task_row(t, lid, ltype, smap):
-    emails = []
+def _task_row(t, lid, ltype, smap, fmap):
     fields = {}
     for f in t.get("custom_fields") or []:
         name = f.get("name") or ""
         val = f.get("value")
+        # Resolve dropdown option ids to names when ClickUp sends the option list.
+        if f.get("type") == "drop_down" and val not in (None, "") and f.get("type_config"):
+            opts = {str(o.get("id")): o.get("name") for o in (f.get("type_config") or {}).get("options") or []}
+            val = opts.get(str(val), val)
         fields[name] = val
-        if "email" in name.lower():
-            emails += emails_in(val)
+    emails = []
+    for key in (fmap.get("email") or fmap.get("contact_email") or []) + ["Email", "Notes and othere Emails"]:
+        got = pick_field(fields, [key])
+        emails += emails_in(got)
+    # de-dupe, preserve order
+    seen, uniq = set(), []
+    for e in emails:
+        el = (e or "").lower()
+        if el and el not in seen:
+            seen.add(el)
+            uniq.append(e)
     st = (t.get("status") or {}).get("status", "")
-    return {
+    row = {
         "id": t.get("id"), "name": t.get("name"), "type": ltype, "list_id": lid,
         "status": st, "stage": map_stage(st, ltype, smap),
-        "emails": emails, "url": t.get("url"),
-        "due_date": t.get("due_date"),
+        "emails": uniq, "url": t.get("url"),
+        "due_date": _ms_or_iso(t.get("due_date")),
+        "date_created": _ms_or_iso(t.get("date_created")),
+        "date_updated": _ms_or_iso(t.get("date_updated")),
+        "fields": {k: _plain_cf(v) for k, v in fields.items() if _plain_cf(v) not in (None, "")},
+        "closed": is_closed_status(st),
     }
+    # Mapped convenience keys (absent fields stay None — that is expected until names are posted).
+    if ltype in ("creator", "brand"):
+        row["sub"] = pick_field(fields, fmap.get("sub_niche") or fmap.get("category") or [])
+        row["trade"] = pick_field(fields, fmap.get("trade") or [])
+        row["company"] = pick_field(fields, fmap.get("company") or [])
+        row["last_contact"] = _ms_or_iso(pick_field(fields, fmap.get("last_contact") or [])) 
+        row["next_followup"] = _ms_or_iso(pick_field(fields, fmap.get("next_followup") or [])) or row["due_date"]
+        row["personalization"] = pick_field(fields, fmap.get("personalization") or [])
+        row["email_verified"] = _truthy(pick_field(fields, fmap.get("email_verified") or []))
+        row["found_date"] = _ms_or_iso(pick_field(fields, fmap.get("found_date") or [])) or row["date_created"]
+    if ltype == "deal":
+        row["brand"] = pick_field(fields, fmap.get("brand") or []) or t.get("name")
+        row["creators"] = pick_field(fields, fmap.get("creators") or []) or ""
+        row["creator_price"] = _num(pick_field(fields, fmap.get("creator_price") or []))
+        row["cut"] = _num(pick_field(fields, fmap.get("cut") or []))
+        row["brand_total"] = _num(pick_field(fields, fmap.get("brand_total") or []))
+        row["deadline"] = _ms_or_iso(pick_field(fields, fmap.get("deadline") or [])) or row["due_date"]
+        row["delivered"] = pick_field(fields, fmap.get("delivered") or []) or ""
+        row["payment"] = pick_field(fields, fmap.get("payment") or []) or ""
+        row["brief"] = pick_field(fields, fmap.get("brief") or []) or ""
+        row["usage"] = pick_field(fields, fmap.get("usage") or []) or ""
+    if ltype in ("outreach", "activity"):
+        row["log_date"] = _ms_or_iso(pick_field(fields, fmap.get("date") or [])) or row["date_updated"] or row["date_created"]
+        row["direction"] = _direction(pick_field(fields, fmap.get("direction") or []))
+        row["contact"] = pick_field(fields, fmap.get("contact") or []) or t.get("name")
+        row["contact_email"] = pick_field(fields, fmap.get("contact_email") or [])
+        row["subject"] = pick_field(fields, fmap.get("subject") or []) or t.get("name")
+        row["step"] = pick_field(fields, fmap.get("step") or [])
+        bounced = _truthy(pick_field(fields, fmap.get("bounce") or [])) or row["direction"] == "bounce"
+        row["bounced"] = bool(bounced)
+        if bounced:
+            row["direction"] = "bounce"
+    return row
+
+
+def _truthy(v):
+    """Interpret a custom-field value as a yes/no without inventing a yes."""
+    if v in (None, "", [], {}):
+        return None
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return bool(v)
+    s = str(v).strip().lower()
+    if s in ("yes", "y", "true", "verified", "ok", "1", "done"):
+        return True
+    if s in ("no", "n", "false", "unverified", "0"):
+        return False
+    return True  # a non-empty personalization-like value is present
+
+
+def _num(v):
+    if v in (None, ""):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    try:
+        return float(str(v).replace(",", "").replace("$", "").strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _direction(v):
+    s = _norm(v)
+    if s in ("sent", "send", "outbound", "email 1", "follow-up", "follow up", "fu"):
+        return "sent"
+    if s in ("received", "replied", "reply", "inbound"):
+        return "received"
+    if s in ("bounce", "bounced", "undelivered", "failed"):
+        return "bounce"
+    return None  # unknown — do not invent a direction
+
+
+def activity_messages(clickup, cfg=None):
+    """Turn Activity Log tasks into mail-like events when a direction is known.
+
+    Tasks with only a name and status (no direction field yet) are skipped so we
+    do not invent sent/received counts.
+    """
+    out = []
+    for t in (clickup or {}).get("tasks", []):
+        if t.get("type") not in ("outreach", "activity"):
+            continue
+        direction = t.get("direction")
+        if t.get("bounced"):
+            direction = "bounce"
+        if direction not in ("sent", "received", "bounce"):
+            continue
+        emails = emails_in(t.get("contact_email")) or list(t.get("emails") or [])
+        out.append({
+            "id": f"clickup-log:{t.get('id')}",
+            "thread_id": None,
+            "mailbox": "Activity Log",
+            "direction": direction,
+            "date": t.get("log_date") or t.get("date_updated") or t.get("date_created"),
+            "counterpart_email": emails[0] if emails else None,
+            "counterpart_name": t.get("contact") or t.get("name"),
+            "subject": t.get("subject") or t.get("name") or "",
+            "source": "clickup_log",
+            "step": t.get("step"),
+            "log_type": None,
+        })
+    return out
