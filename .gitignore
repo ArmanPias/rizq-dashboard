@@ -1,0 +1,25 @@
+# Never commit data, secrets or per-machine settings
+crm/
+imports/
+data-cache/
+tokens/
+credentials/
+credentials*
+.env
+.env.*
+!.env.example
+config.json
+config.local*
+*.xlsx
+*.csv
+*.xls
+*.zip
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.log
+.DS_Store
+screenshots-review/
+sample/sample_crm.xlsx
+sample/imports/
