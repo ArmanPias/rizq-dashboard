@@ -9,6 +9,7 @@ REPO="${RIZQ_REPO:-ArmanPias/rizq-dashboard}"
 TARGET="${RIZQ_TARGET:-$HOME/rizq-dashboard}"
 API_URL="${RIZQ_API_URL:-https://api.github.com/repos/$REPO/commits/main}"
 ZIP_URL="${RIZQ_ZIP_URL:-https://codeload.github.com/$REPO/zip/@SHA@}"
+BRANCH_ZIP_URL="${RIZQ_BRANCH_ZIP_URL:-https://codeload.github.com/$REPO/zip/refs/heads/main}"
 AGENTS="$HOME/Library/LaunchAgents"
 OLD_PLIST="$AGENTS/com.rizqcreation.dashboard.plist"
 die() { echo "ERROR: $*" >&2; exit 1; }
@@ -35,10 +36,15 @@ fi
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/rizq-install.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 SHA="$(curl -fsSL --max-time 30 -H 'Accept: application/vnd.github.sha' "$API_URL" 2>/dev/null | tr -d '[:space:]')"
-case "$SHA" in *[!0-9a-f]*|"") die "could not reach GitHub. Check your internet connection and try again." ;; esac
-say "Downloading the dashboard (${SHA:0:7})"
-URL="${ZIP_URL//@SHA@/$SHA}"
-curl -fsSL --max-time 180 -o "$TMP/app.zip" "$URL" </dev/null || die "download failed"
+if [ "${#SHA}" -eq 40 ] && [ -z "${SHA//[0-9a-f]/}" ]; then
+  say "Downloading the dashboard (${SHA:0:7})"
+  curl -fsSL --max-time 180 -o "$TMP/app.zip" "${ZIP_URL//@SHA@/$SHA}" </dev/null || die "download failed. Check your internet connection and try again."
+else  # GitHub API busy or blocked: take the branch download and read its commit id from the zip comment
+  say "Downloading the dashboard"
+  curl -fsSL --max-time 180 -o "$TMP/app.zip" "$BRANCH_ZIP_URL" </dev/null || die "could not reach GitHub. Check your internet connection and try again."
+  SHA="$(unzip -z "$TMP/app.zip" 2>/dev/null | tail -n1 | tr -d '[:space:]')"
+  { [ "${#SHA}" -eq 40 ] && [ -z "${SHA//[0-9a-f]/}" ]; } || SHA="unknown"
+fi
 unzip -tq "$TMP/app.zip" >/dev/null 2>&1 || die "the download is corrupt, please run the command again"
 mkdir "$TMP/x" && unzip -q "$TMP/app.zip" -d "$TMP/x" || die "could not unpack the download"
 SRC=""; for d in "$TMP"/x/*/; do SRC="${d%/}"; break; done

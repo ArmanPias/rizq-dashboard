@@ -11,6 +11,7 @@ REPO="${RIZQ_REPO:-ArmanPias/rizq-dashboard}"
 BRANCH="${RIZQ_BRANCH:-main}"
 API_URL="${RIZQ_API_URL:-https://api.github.com/repos/$REPO/commits/$BRANCH}"
 ZIP_URL="${RIZQ_ZIP_URL:-https://codeload.github.com/$REPO/zip/@SHA@}"
+BRANCH_ZIP_URL="${RIZQ_BRANCH_ZIP_URL:-https://codeload.github.com/$REPO/zip/refs/heads/$BRANCH}"
 LABEL="com.rizqcreation.dashboard"
 CACHE="$DIR/data-cache"
 VERSION_FILE="$CACHE/.version"
@@ -39,19 +40,26 @@ trap cleanup EXIT
 
 fail() { log "ERROR: $* (install left unchanged)"; exit 1; }
 
-# 1. what is the newest commit?
+# 1. what is the newest commit? (GitHub API first; if it is rate limited, download the branch zip and read
+#    the commit id GitHub stores in the zip comment)
+HAVE_ZIP=0
 SHA="$(curl -fsSL --max-time 30 -H 'Accept: application/vnd.github.sha' "$API_URL" 2>/dev/null | tr -d '[:space:]')"
-case "$SHA" in
-  *[!0-9a-f]*|"") fail "could not read the latest commit from GitHub (offline or rate limited?)" ;;
-esac
-[ "${#SHA}" -eq 40 ] || fail "unexpected commit id '$SHA'"
-CURRENT="$(cat "$VERSION_FILE" 2>/dev/null | head -n1 | tr -d '[:space:]')"
+if ! [ "${#SHA}" -eq 40 ] || [ -n "${SHA//[0-9a-f]/}" ]; then
+  log "GitHub API unavailable, using the branch download instead"
+  curl -fsSL --max-time 180 -o "$TMP/new.zip" "$BRANCH_ZIP_URL" || fail "could not reach GitHub (offline?)"
+  SHA="$(unzip -z "$TMP/new.zip" 2>/dev/null | tail -n1 | tr -d '[:space:]')"
+  if ! [ "${#SHA}" -eq 40 ] || [ -n "${SHA//[0-9a-f]/}" ]; then fail "could not read the version of the download"; fi
+  HAVE_ZIP=1
+fi
+CURRENT="$(head -n1 "$VERSION_FILE" 2>/dev/null | tr -d '[:space:]')"
 if [ "$SHA" = "$CURRENT" ] && [ "$FORCE" -eq 0 ]; then log "up to date (${SHA:0:7})"; exit 0; fi
 log "updating ${CURRENT:0:7} -> ${SHA:0:7}"
 
 # 2. download to temp and verify before touching anything
-URL="${ZIP_URL//@SHA@/$SHA}"
-curl -fsSL --max-time 180 -o "$TMP/new.zip" "$URL" || fail "download failed ($URL)"
+if [ "$HAVE_ZIP" -eq 0 ]; then
+  URL="${ZIP_URL//@SHA@/$SHA}"
+  curl -fsSL --max-time 180 -o "$TMP/new.zip" "$URL" || fail "download failed ($URL)"
+fi
 unzip -tq "$TMP/new.zip" >/dev/null 2>&1 || fail "downloaded zip is corrupt"
 mkdir "$TMP/x" && unzip -q "$TMP/new.zip" -d "$TMP/x" || fail "could not unpack zip"
 NEW=""
