@@ -854,38 +854,73 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
     overdue_fu = overdue_n
     inbox_load = replies_unanswered + overdue_fu
 
-    def _step(sid, owner, label, value, target=None, available=True, note=None, short=None):
+    boxes = outreach_inboxes(cfg, mailboxes, today)
+    # Surface known warming inboxes even when they are not in the connected list, so the
+    # banner and pause state can appear (they still do not count toward capacity unless listed).
+    seen_w = {w["email"].lower() for w in boxes["warming"]}
+    for email, rec in inbox_states(cfg).items():
+        until = warming_until(cfg, email)
+        if until and today < until and email not in seen_w:
+            boxes["warming"].append({"email": rec.get("email") or email, "warming_until": until.isoformat(), "sends_start": until.isoformat()})
+            seen_w.add(email)
+    start_dates = [_parse_day(w.get("sends_start") or w.get("warming_until")) for w in boxes["warming"]]
+    start_dates = [d for d in start_dates if d]
+    floors_start = min(start_dates) if start_dates else None
+    # Floors and Blocker highlighting stay paused while every outreach inbox is still
+    # warming, or before the first send date. They become active on that date.
+    paused_warmup = (not boxes["ready"]) and (bool(boxes["warming"]) or (floors_start is not None and today < floors_start))
+    floors_active = not paused_warmup
+
+    def _step(sid, owner, label, value, target=None, available=True, note=None, short=None, floor=False):
         display = "–" if not available or value is None else (
             f"{value} / {target}" if target is not None else str(value)
         )
-        if short is None:
-            short = bool(available and value is not None and target is not None and value < target)
+        if paused_warmup:
+            short = False
+        elif short is None:
+            # Daily floors only count as a miss once they are active (warm-up end date).
+            if floor and not floors_active:
+                short = False
+            else:
+                short = bool(available and value is not None and target is not None and value < target)
         return {"id": sid, "owner": owner, "label": label, "value": value if available else None,
                 "target": target, "display": display, "available": available, "short": short,
-                "blocker": False, "note": note}
+                "blocker": False, "note": note, "floor": floor, "paused": paused_warmup}
+
+    pause_note = None
+    if paused_warmup and floors_start:
+        pause_note = "Paused for warm-up · floors start " + floors_start.strftime("%b ") + str(floors_start.day)
+    elif paused_warmup:
+        pause_note = "Paused for warm-up"
 
     handoff_steps = [
-        _step("researcher", "Researcher", "Prospects added today", prospects_today, find_target, True),
+        _step("researcher", "Researcher", "Prospects added today", prospects_today, find_target, True,
+              note=pause_note, floor=True),
         _step("outreach", "Outreach", "Drafts / first emails due",
               first_emails_due, send_target, True,
-              note=None if drafts_available else "Drafts – (no draft field yet)"),
-        _step("arman", "Arman", "Sends today", sent_today, None, True, short=False),
+              note=(pause_note or (None if drafts_available else "Drafts – (no draft field yet)")),
+              floor=True),
+        _step("arman", "Arman", "Sends today", sent_today, None, True, short=False,
+              note=pause_note if paused_warmup else None),
         _step("inbox", "Inbox & Ops", "Replies unanswered + follow-ups overdue",
               inbox_load, None, True,
-              note=f"{replies_unanswered} unanswered · {overdue_fu} overdue",
-              short=inbox_load > 0),
+              note=pause_note if paused_warmup else f"{replies_unanswered} unanswered · {overdue_fu} overdue",
+              short=False if paused_warmup else inbox_load > 0),
     ]
     blocker_id = None
-    for step in handoff_steps:
-        if step["short"] and blocker_id is None:
-            step["blocker"] = True
-            blocker_id = step["id"]
+    if floors_active:
+        for step in handoff_steps:
+            if step["short"] and blocker_id is None:
+                step["blocker"] = True
+                blocker_id = step["id"]
     handoffs = {
         "steps": handoff_steps, "blocker": blocker_id,
+        "paused": paused_warmup,
+        "floors_active": floors_active,
+        "floors_start": _ds(floors_start),
         "eod_note": "Inbox & Ops posts an end-of-day summary in the IMA Team room; this view does not ingest it.",
     }
 
-    boxes = outreach_inboxes(cfg, mailboxes, today)
     cap_n = int(cfg.get("per_inbox_send_cap") or 35)
     ready_n = len(boxes["ready"])
     capacity_available = bool(boxes["listed"])
@@ -895,15 +930,7 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
     # If every listed inbox is still warming, prefer the warm-up banner over a red
     # "add a warmed inbox" / zero-send warning. A ready inbox that is still short still warns.
     warming_explains = bool(boxes["warming"]) and not boxes["ready"]
-    warn = over and not warming_explains
-    # Surface known warming inboxes even when they are not in the connected list, so the
-    # banner can appear (they still do not count toward capacity unless listed).
-    seen_w = {w["email"].lower() for w in boxes["warming"]}
-    for email, rec in inbox_states(cfg).items():
-        until = warming_until(cfg, email)
-        if until and today < until and email not in seen_w:
-            boxes["warming"].append({"email": rec.get("email") or email, "warming_until": until.isoformat(), "sends_start": until.isoformat()})
-            seen_w.add(email)
+    warn = over and not warming_explains and not paused_warmup
     banner = None
     if boxes["warming"]:
         labels = []
@@ -932,6 +959,9 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
     kpis["send_capacity"] = capacity
     kpis["send_capacity_warning"] = bool(warn)
     kpis["warming_inboxes"] = len(boxes["warming"])
+    kpis["floors_active"] = floors_active
+    kpis["floors_start"] = _ds(floors_start)
+    kpis["paused_warmup"] = paused_warmup
 
     return {
         "generated_at": now.isoformat(), "today": _ds(today), "timezone": str(tz),

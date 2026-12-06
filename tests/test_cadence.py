@@ -184,12 +184,27 @@ def test_handoffs_capacity_and_warmup():
     assert r3["send_capacity"]["capacity"] == 0
     assert r3["send_capacity"]["warning"] is None
     assert "Warm-up: sends start ~Dec 20" == r3["send_capacity"]["warmup_banner"]
+    # All inboxes warming: no Blocker, no red short, floors paused until Dec 20.
+    assert r3["handoffs"]["paused"] is True
+    assert r3["handoffs"]["blocker"] is None
+    assert r3["handoffs"]["floors_active"] is False
+    assert r3["handoffs"]["floors_start"] == "2026-12-20"
+    assert r3["kpis"]["floors_active"] is False and r3["kpis"]["paused_warmup"] is True
+    for st in r3["handoffs"]["steps"]:
+        assert st["blocker"] is False and st["short"] is False, st
+        assert "Paused for warm-up" in (st.get("note") or "")
 
-    # After the warm-up date the inbox counts toward capacity.
+    # After the warm-up date the inbox counts toward capacity and floors go active.
     later = datetime(2026, 12, 20, 9, 0, tzinfo=TZ)
     r4 = report.compute({}, [], cu, cfg3, now=later)
     assert r4["send_capacity"]["capacity"] == 35
     assert r4["send_capacity"]["warmup_banner"] is None
+    assert r4["handoffs"]["paused"] is False
+    assert r4["handoffs"]["floors_active"] is True
+    steps4 = {s["id"]: s for s in r4["handoffs"]["steps"]}
+    assert steps4["researcher"]["short"] is True and steps4["researcher"]["blocker"] is True
+    assert steps4["researcher"]["display"] == "0 / 50"  # found_date is Dec 9, not Dec 20
+    # Wait: cu found_date is NOW (Dec 9), r4 is Dec 20 so prospects_today is 0, researcher 0/50 is short/blocker. Yes.
 
     # No inboxes configured or connected, and no warming state → capacity is unknown (–), not invented.
     cfg5 = config._merge(config.DEFAULTS, {"outreach_inboxes": [], "inbox_states": []})
@@ -209,6 +224,10 @@ def test_warmup_leaderboard_not_red():
                        cfg, now=NOW)
     # No mailbox rows if there is no mail — that's fine.
     assert r["send_capacity"]["warmup_banner"]
+    assert r["handoffs"]["paused"] is True
+    assert r["handoffs"]["blocker"] is None
+    assert r["kpis"]["floors_active"] is False
+    assert all(not st["blocker"] and not st["short"] for st in r["handoffs"]["steps"])
 
 
 def main():

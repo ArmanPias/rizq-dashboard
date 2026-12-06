@@ -143,6 +143,8 @@ function renderKpis() {
   const overdue = k.followups_overdue || 0;
   const foundBar = Math.min(100, findTarget ? (found / findTarget) * 100 : 0);
   const sentBar = Math.min(100, sendTarget ? (sent / sendTarget) * 100 : 0);
+  const floorsOn = k.floors_active !== false;
+  const floorNote = !floorsOn && k.floors_start ? `Floors start ${fmtDate(k.floors_start)} · paused for warm-up` : "";
   let bounceCard = "";
   if (k.bounce_available) {
     bounceCard = `<div class="kpi ${k.bounce_warning ? "alert" : ""}"><div class="l">Bounce rate</div><div class="v">${pct(k.bounce_rate)}</div><div class="s">Must stay under ${pct(k.bounce_rate_max || 0.03)} · ${k.bounces || 0} bounce${k.bounces === 1 ? "" : "s"}</div></div>`;
@@ -153,7 +155,7 @@ function renderKpis() {
   }
   $("#kpis").innerHTML =
     `<div class="kpi accent"><div class="l">Contacts by stage</div><div class="v">${k.contacts || 0}</div><div class="s">${k.creators || 0} creators · ${k.brands || 0} brands</div><div class="stagepills">${stageHtml}</div></div>` +
-    `<div class="kpi"><div class="l">Daily input floor</div><div class="v">${found}<span class="s"> / ${findTarget}</span></div><div class="s">New contacts found today</div><div class="bar"><i style="width:${foundBar}%"></i></div><div class="v" style="font-size:20px;margin-top:10px">${sent}<span class="s"> / ${sendTarget}</span></div><div class="s">Emailed today${k.inboxes_over_cap ? ` · ${k.inboxes_over_cap} inbox${k.inboxes_over_cap === 1 ? "" : "es"} over the ${k.inbox_cap}/inbox cap` : ` · cap ${k.inbox_cap} per inbox`}</div><div class="bar"><i style="width:${sentBar}%"></i></div></div>` +
+    `<div class="kpi${floorsOn ? "" : " paused"}"><div class="l">Daily input floor${floorsOn ? "" : " · paused"}</div><div class="v">${found}<span class="s"> / ${findTarget}</span></div><div class="s">${floorNote || "New contacts found today"}</div><div class="bar"><i style="width:${foundBar}%"></i></div><div class="v" style="font-size:20px;margin-top:10px">${sent}<span class="s"> / ${sendTarget}</span></div><div class="s">${floorsOn ? (`Emailed today${k.inboxes_over_cap ? ` · ${k.inboxes_over_cap} inbox${k.inboxes_over_cap === 1 ? "" : "es"} over the ${k.inbox_cap}/inbox cap` : ` · cap ${k.inbox_cap} per inbox`}`) : (floorNote || "Paused for warm-up")}</div><div class="bar"><i style="width:${sentBar}%"></i></div></div>` +
     `<div class="kpi"><div class="l">Reply rate</div><div class="v">${pct(rate)}</div><div class="s">${rateNote}</div></div>` +
     bounceCard +
     readyCard +
@@ -171,10 +173,12 @@ function renderHandoffs() {
   const h = r.handoffs || {};
   const steps = h.steps || [];
   const cap = r.send_capacity || {};
+  const paused = !!(h.paused || (r.kpis && r.kpis.paused_warmup));
   const cards = steps.map((st) => {
     const val = st.available === false || st.value === null || st.value === undefined ? "–" : (st.target != null ? `${st.value}<span class="s"> / ${st.target}</span>` : String(st.value));
-    return `<div class="handoff ${st.blocker ? "blocker" : ""}">
-      ${st.blocker ? '<span class="tag">Blocker</span>' : ""}
+    const cls = paused || st.paused ? "paused" : (st.blocker ? "blocker" : "");
+    return `<div class="handoff ${cls}">
+      ${!paused && st.blocker ? '<span class="tag">Blocker</span>' : (paused ? '<span class="pause-tag">Paused</span>' : "")}
       <div class="who">${esc(st.owner)}</div>
       <div class="lab">${esc(st.label)}</div>
       <div class="v">${val}</div>
@@ -189,7 +193,8 @@ function renderHandoffs() {
     : (cap.warmup_banner && (cap.available === false || cap.capacity === 0)
         ? `<div class="note">${esc(cap.warmup_banner)} · this inbox is excluded from capacity until then</div>`
         : `<div class="note">${cap.inboxes || 0} ready inbox${(cap.inboxes || 0) === 1 ? "" : "es"} × ${cap.inbox_cap || 35} cap${(cap.warming && cap.warming.length) ? ` · ${cap.warming.length} warming` : ""}</div>`);
-  el.innerHTML = `<div class="section" style="margin:0 0 8px"><h2>Daily handoffs</h2></div>
+  el.classList.toggle("paused", paused);
+  el.innerHTML = `<div class="section" style="margin:0 0 8px"><h2>Daily handoffs${paused ? '<span class="pause-tag">Paused for warm-up</span>' : ""}</h2></div>
     <div class="handoffs">${cards || empty("Handoff numbers will appear once the lists have rows.")}</div>
     <div class="${capCls}"><div><div class="l">Send capacity</div><div class="v">${needVal} needed <span class="s">vs</span> ${capVal} capacity</div></div>${capMsg}</div>
     ${h.eod_note ? `<div class="eod">${esc(h.eod_note)}</div>` : ""}`;

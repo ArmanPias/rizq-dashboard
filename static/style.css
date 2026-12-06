@@ -211,3 +211,11 @@ code{font-size:12px;background:#000;padding:1px 5px;border-radius:4px;border:1px
 .handoffs-wrap .eod{margin:8px 0 0}
 .handoff .v .s, .capacity .v .s{font-size:13px;font-weight:600;color:var(--muted)}
 .form textarea{width:100%;background:#0a0a0a;border:1px solid var(--line);color:#eee;border-radius:8px;padding:8px;font:inherit}
+
+.handoffs-wrap.paused .handoff{border-color:var(--line);box-shadow:none}
+.handoff.paused{border-color:#2a2a2a}
+.handoffs-wrap.paused h2 .pause-tag,
+.pause-tag{display:inline-block;margin-left:8px;background:#1a1a1a;color:#b8b8b8;border:1px solid var(--line2);font-size:9px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;padding:2px 7px;border-radius:4px;vertical-align:middle}
+.handoff.paused .tag, .handoffs-wrap.paused .handoff .tag{display:none}
+.kpi.paused .bar i{background:#444}
+.kpi.paused .v, .handoff.paused .v{color:#d0d0d0}
