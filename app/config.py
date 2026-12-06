@@ -37,17 +37,27 @@ DEFAULTS = {
                     "sheet_id": "", "service_account_json": "credentials/service-account.json"},
         "gmail": {"enabled": True, "credentials_file": "credentials/credentials.json",
                    "lookback_days": 180, "max_messages_per_mailbox": 3000},
-        "clickup": {"enabled": False, "lists": []},   # [{"id": "901...", "type": "creator"}]
+        "clickup": {"enabled": True, "lists": [], "auto_discover": True},  # lists [] = auto-discover
         "csv_import": {"enabled": True, "folder": "imports"},
     },
     # Old ClickUp status -> CRM stage (from the Lists tab of the workbook).
     "clickup_status_map": {
         "need review": "Prospect", "need to reach": "Prospect", "qualified": "Prospect",
+        "to do": "Prospect", "backlog": "Prospect", "prospect": "Prospect", "drafted": "Prospect",
+        "not contacted": "Prospect", "research brands": "Prospect",
         "contacted": "Contacted", "fu1": "Contacted", "fu2": "Contacted", "fu3": "Contacted",
-        "final one": "Contacted", "never replied": "Contacted",
+        "fu4": "Contacted", "final one": "Contacted", "never replied": "Contacted",
+        "reached out": "Contacted", "initial email sent": "Contacted", "follow up": "Contacted",
+        "first follow-up pending": "Contacted", "second follow-up pending": "Contacted",
+        "third follow-up pending": "Contacted", "fourth follow-up pending": "Contacted",
         "in coverstion": "In conversation", "in conversation": "In conversation",
-        "negotiating": "Negotiating", "lock $$🤝": "Deal", "deal": "Deal",
+        "in progress": "In conversation", "works with ma": "In conversation",
+        "negotiating": "Negotiating", "developing contract": "Negotiating", "contract": "Negotiating",
+        "looking for influncers": "Negotiating",
+        "lock $$🤝": "Deal", "deal": "Deal", "locked": "Deal", "🤝 deal 🤝": "Deal",
+        "launching campaign": "Deal", "campaign complete": "Deal", "active campaign": "Deal",
         "active partner agency": "Lost", "not interested": "Lost", "went cold": "Lost",
+        "not now": "Lost", "stopped": "Lost", "cancelled": "Lost",
     },
 }
 

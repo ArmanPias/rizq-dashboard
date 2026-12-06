@@ -252,11 +252,21 @@ async function bindSettings() {
   const gmailExtra = `<div class="row-actions">${gm.map((m) => `<span class="pill">${esc(m)} <a class="link" href="#" data-rm="${esc(m)}">remove</a></span>`).join(" ")}</div>
     <div class="row-actions"><button class="primary small" id="gmAdd">+ Add mailbox</button><label class="small">Upload credentials.json <input type="file" id="upCreds" accept=".json"></label></div><div id="gmAuth" class="small"></div>`;
   const cuLists = (src.clickup.lists || []).map((l) => `${l.id}:${l.type}`).join(", ");
+  const cu = s.clickup || {};
+  const cuUsed = (cu.lists || []).map((l) => `${esc(l.folder ? l.folder + "/" : "")}${esc(l.name || l.id)} (${esc(l.type)}${l.task_count != null ? ", " + l.task_count : ""})`).join(", ");
+  const cuOther = (cu.other_lists || []).map((l) => `${esc(l.space ? l.space + "/" : "")}${esc(l.name || l.id)}`).join("; ");
+  const cuExtra = `<div class="form" style="margin-top:8px">
+        <label>ClickUp API token (saved only in this app's .env on this computer; never shown again)</label>
+        <input type="password" id="cuToken" autocomplete="off" placeholder="${cu.token_set ? "Token saved — paste a new one to replace it" : "pk_…"}">
+      </div>
+      <div class="row-actions"><button class="primary small" id="cuSave">Save token</button><button class="small" id="cuTest">Test ClickUp token</button><span id="cuRes" class="small"></span></div>
+      ${cuUsed ? `<div class="small">Using: ${cuUsed}</div>` : ""}
+      ${cuOther ? `<div class="small muted">Also found, not used (the app prefers the Rizq Creation folder): ${cuOther}</div>` : ""}`;
   $("#settings").innerHTML = (st.sample_mode ? `<div class="warn">Sample mode is ON. The dashboard shows fake test data from sample/. Turn it off below to see the real CRM.</div>` : "") +
     `<div class="grid2"><div>` +
     card("Connections", null, "Each data source is a separate adapter. Press Get Report after changing anything.",
       conn("crm_xlsx", `<div class="row-actions"><label class="small">Upload a new CRM workbook (.xlsx) <input type="file" id="upCrm" accept=".xlsx"></label></div>`) +
-      conn("gmail", gmailExtra) + conn("clickup", `<div class="row-actions"><button class="small" id="cuTest">Test ClickUp token</button><span id="cuRes" class="small"></span></div>`) +
+      conn("gmail", gmailExtra) + conn("clickup", cuExtra) +
       conn("gsheet") + conn("csv_import", `<div class="row-actions"><label class="small">Upload mail CSV <input type="file" id="upCsv" accept=".csv"></label></div>`)) +
     card("JSON API", null, "For scheduled refresh routines and other tools.", `<p class="small"><code>GET /api/report</code> full metrics (<code>?mailboxes=a@x.com,b@y.com</code> to filter) · <code>GET /api/summary</code> KPIs only · <code>POST /api/refresh</code> pull all sources · <code>GET /api/status</code> connections · <a class="link" href="/api/docs" target="_blank">API docs</a></p>`) +
     `</div><div>` +
@@ -276,7 +286,8 @@ async function bindSettings() {
         <label>Gmail lookback (days)</label><input type="number" id="gLook" min="7" value="${src.gmail.lookback_days}">
         <label>CSV import enabled</label><input type="checkbox" id="gCsv" ${src.csv_import.enabled ? "checked" : ""}>
         <label>ClickUp enabled</label><input type="checkbox" id="cuOn" ${src.clickup.enabled ? "checked" : ""}>
-        <label>ClickUp lists (id:creator / id:brand, comma-separated)</label><input type="text" id="cuLists" value="${esc(cuLists)}" placeholder="901417255289:creator, 901417256691:brand">
+        <label>Auto-discover ClickUp lists</label><input type="checkbox" id="cuAuto" ${src.clickup.auto_discover !== false ? "checked" : ""}>
+        <label>ClickUp lists (optional override: id:creator / id:brand / id:deal, comma-separated)</label><input type="text" id="cuLists" value="${esc(cuLists)}" placeholder="Leave blank to auto-discover">
         <label>Google Sheet CRM enabled</label><input type="checkbox" id="gsOn" ${src.gsheet.enabled ? "checked" : ""}>
         <label>Google Sheet mode</label><select id="gsMode"><option value="export_url" ${src.gsheet.mode === "export_url" ? "selected" : ""}>Export / publish URL</option><option value="service_account" ${src.gsheet.mode === "service_account" ? "selected" : ""}>Service account JSON</option></select>
         <label>Sheet export URL</label><input type="text" id="gsUrl" value="${esc(src.gsheet.export_url)}" placeholder="https://docs.google.com/spreadsheets/d/ID/export?format=xlsx">
@@ -296,7 +307,7 @@ async function bindSettings() {
     const sampleChanged = $("#gSample").checked !== !!S.cfg.sample_mode;
     await saveCfg({ daily_send_target: num("#gTarget"), auto_refresh_minutes: num("#gAuto"), timezone: $("#gTz").value.trim(), sample_mode: $("#gSample").checked,
       sources: { crm_xlsx: { path: $("#gCrm").value.trim(), enabled: true }, gmail: { lookback_days: num("#gLook") }, csv_import: { enabled: $("#gCsv").checked },
-        clickup: { enabled: $("#cuOn").checked, lists }, gsheet: { enabled: $("#gsOn").checked, mode: $("#gsMode").value, export_url: $("#gsUrl").value.trim(), sheet_id: $("#gsId").value.trim(), service_account_json: $("#gsSa").value.trim() } } });
+        clickup: { enabled: $("#cuOn").checked, auto_discover: $("#cuAuto").checked, lists }, gsheet: { enabled: $("#gsOn").checked, mode: $("#gsMode").value, export_url: $("#gsUrl").value.trim(), sheet_id: $("#gsId").value.trim(), service_account_json: $("#gsSa").value.trim() } } });
     if (sampleChanged) await getReport(); else await loadReport();
   };
   document.querySelectorAll("[data-rm]").forEach((a) => a.onclick = async (e) => { e.preventDefault(); if (!confirm("Disconnect " + a.dataset.rm + "? (Removes its local token and cache only.)")) return; await api("/api/gmail/remove", { method: "POST", body: JSON.stringify({ email: a.dataset.rm }) }); render(); });
@@ -310,6 +321,13 @@ async function bindSettings() {
         if (a.state === "error") { clearInterval(poll); $("#gmAuth").innerHTML = `<span class="flag">Sign-in failed: ${esc(a.error)}</span>`; }
       }, 2000);
     } catch (e) { $("#gmAuth").innerHTML = `<span class="flag">${esc(e.message)}</span>`; }
+  };
+  $("#cuSave").onclick = async () => {
+    const token = $("#cuToken").value.trim();
+    const r = await api("/api/clickup/token", { method: "POST", body: JSON.stringify({ token }) });
+    $("#cuToken").value = "";
+    $("#cuRes").textContent = r.ok ? "Saved. Signed in as " + r.user : "Failed: " + r.error;
+    if (r.ok) { toast("ClickUp token saved on this computer"); await bindSettings(); }
   };
   $("#cuTest").onclick = async () => { const r = await api("/api/clickup/test", { method: "POST" }); $("#cuRes").textContent = r.ok ? "OK, signed in as " + r.user : "Failed: " + r.error; };
   const up = (id, kind) => { $(id).onchange = async (e) => { const f = e.target.files[0]; if (!f) return; const fd = new FormData(); fd.append("file", f);

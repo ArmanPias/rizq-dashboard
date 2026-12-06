@@ -74,6 +74,10 @@ def build_contacts(crm, clickup, tz):
                                 source="CRM"))
     by_email, by_name = _index(contacts)
     for t in (clickup or {}).get("tasks", []):
+        typ = t.get("type") or "creator"
+        if typ in ("outreach", "activity", "deal"):
+            # Outreach/activity-log rows are not contacts. Deal tasks go to the deals tab.
+            continue
         hit = next((by_email[e] for e in t.get("emails", []) if e in by_email), None) or by_name.get(norm_name(t["name"]))
         if hit:
             hit.clickup_status = t.get("status")
@@ -81,7 +85,7 @@ def build_contacts(crm, clickup, tz):
                 if e not in hit.emails:
                     hit.emails.append(e)
         else:
-            c = Contact(key=f"clickup:{t['id']}", name=t["name"], type=t.get("type", "creator"), stage=t["stage"],
+            c = Contact(key=f"clickup:{t['id']}", name=t["name"], type=typ, stage=t["stage"],
                         emails=t.get("emails"), source="ClickUp", clickup_status=t.get("status"))
             contacts.append(c)
             by_name.setdefault(norm_name(c.name), c)
@@ -459,6 +463,14 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
                                "contacts": (cur or {}).get("contacts", 0)}
         if b.get("row_type") == "Contact":
             companies[name]["contacts"] = companies[name].get("contacts", 0) + 1
+    for b in full:
+        if b["type"] != "brand":
+            continue
+        name = b.get("company") or b["name"]
+        if not name or name in companies:
+            continue
+        stg = b["stage"] if b["stage"] in STAGES else "Prospect"
+        companies[name] = {"name": name, "stage": stg, "category": b.get("sub"), "contacts": 1, "source": "ClickUp"}
     brand_pipe = by_stage(list(companies.values()))
     cut_rate = float(crm.get("settings", {}).get("agency_cut") or cfg.get("agency_cut") or 0.2)
     deals = []
@@ -472,7 +484,22 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
         deals.append({**{k: d.get(k) for k in ("brand", "creators", "brief", "usage", "delivered", "payment")},
                       "stage": stage, "creator_price": price, "cut": cut, "brand_total": total, "paid": paid,
                       "open": stage not in ("Paid", "Lost") and not (paid and (d.get("delivered") or "").lower() == "yes"),
-                      "deadline": _ds(dl), "days_left": (dl - today).days if dl else None})
+                      "deadline": _ds(dl), "days_left": (dl - today).days if dl else None, "source": "CRM"})
+    have = {(d.get("brand") or "").lower() for d in deals if d.get("brand")}
+    for t in (clickup or {}).get("tasks", []):
+        if t.get("type") != "deal":
+            continue
+        name = t.get("name") or "Untitled"
+        if name.lower() in have:
+            continue
+        stage = t.get("stage") or "Negotiating"
+        if stage not in STAGES:
+            stage = "Negotiating"
+        deals.append({"brand": name, "creators": "", "brief": "", "usage": "", "delivered": "",
+                      "payment": "", "stage": stage, "creator_price": 0, "cut": 0, "brand_total": 0,
+                      "paid": False, "open": stage not in ("Paid", "Lost"), "deadline": None,
+                      "days_left": None, "source": "ClickUp", "clickup_status": t.get("status")})
+        have.add(name.lower())
     open_deals = [d for d in deals if d["open"]]
     pipeline = {
         "creators_by_stage": {k: len(v) for k, v in roster.items()},
@@ -506,7 +533,8 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
         "data_notes": {"unmatched_messages": unmatched, "crm_file": crm.get("file"),
                        "creators": len(crm.get("creators", [])), "brand_rows": len(crm.get("brands", [])),
                        "log_rows": len(crm.get("log", [])), "deal_rows": len(crm.get("deals", [])),
-                       "clickup_tasks": len((clickup or {}).get("tasks", []))},
+                       "clickup_tasks": len((clickup or {}).get("tasks", [])),
+                       "clickup_lists": (clickup or {}).get("lists") or []},
     }
 
 

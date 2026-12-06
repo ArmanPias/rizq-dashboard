@@ -97,14 +97,24 @@ last 180 days (Settings > Gmail lookback). Threads are matched to CRM rows by em
 Unknown senders are ignored unless you emailed them first. While the Google app is in "Testing", Google
 expires tokens after 7 days; publish the consent screen (or use Internal) to stop that.
 
-## Connect ClickUp (optional, off by default)
+## Connect ClickUp
 
-1. ClickUp > avatar > Settings > **Apps** > generate an **API Token** (free plan works).
-2. Put it in `.env`: `CLICKUP_API_TOKEN=pk_...` (copy `.env.example` to `.env` first if needed).
-3. Settings > General: tick **ClickUp enabled** and list IDs as `id:creator, id:brand`
-   (the list ID is the number in the list's URL). Save, click **Test ClickUp token**, then **Get Report**.
-The workbook stays the main CRM; ClickUp tasks fill gaps and unmatched tasks are added as contacts.
-Status names map to stages via `clickup_status_map` in `config.json`.
+1. In ClickUp, click your avatar > Settings > **Apps** > generate an **API Token** (the free plan works).
+2. In the dashboard: **Settings & Connections**. Paste the token into **ClickUp API token** and click **Save token**.
+   It is stored only in this app's local `.env` on this computer (chmod 600). It is never shown again, never written
+   to `config.json`, and never pushed to GitHub.
+3. Click **Test ClickUp token**, then **Get Report**.
+
+**ClickUp enabled** is on by default once a token is saved. Leave the list IDs blank to auto-discover lists: the
+app looks for list or folder names containing creator/influencer, brand, deal or outreach/activity. If a
+**Rizq Creation** folder or space is present, only those lists are used (so older lists in other spaces are not
+mixed in). Empty lists are fine; the status line reads "ClickUp connected, N tasks". To use a specific list,
+paste `id:creator, id:brand, id:deal` (the list ID is the number in the list's URL) and save.
+
+The workbook stays the primary CRM. ClickUp tasks that match a CRM row by email or name fill in gaps;
+unmatched creator/brand tasks are added as contacts, and unmatched deal tasks appear on the Deals tab.
+Outreach/activity-log tasks are counted but not turned into contacts. Status names map to pipeline stages
+(Prospect, Contacted, In conversation, Negotiating, Deal, Lost). The dashboard never writes to ClickUp.
 
 ## Import mail from CSV (no Google setup needed)
 
@@ -124,7 +134,7 @@ Settings > Connections > CSV import > Upload, or drop files in `imports/`. Colum
 Settings > General > **Sample data mode** shows fake data (a copy of the workbook in `sample/` with
 fake contacts, 10 Outreach Log rows, 3 deals and a fake mail CSV, dated relative to today). The real
 workbook is never written to. Turn it off to return to real data.
-Tests: `.venv/bin/python -m tests.test_report`
+Tests: `.venv/bin/python -m tests.test_report && .venv/bin/python -m tests.test_clickup`
 
 ## Files
 

@@ -94,9 +94,24 @@ def gmail_remove(body: dict = Body(...)):
 def clickup_test():
     load_dotenv(ROOT / ".env", override=True)
     try:
-        return {"ok": True, "user": clickup.test(service.effective_cfg())}
+        return {"ok": True, "user": clickup.test(service.effective_cfg()), "token_set": clickup.token_set()}
     except Exception as e:
-        return {"ok": False, "error": str(e)}
+        return {"ok": False, "error": str(e), "token_set": clickup.token_set()}
+
+
+@app.post("/api/clickup/token")
+def clickup_token(body: dict = Body(...)):
+    """Save a ClickUp personal API token to this computer's .env only. The value is never returned."""
+    load_dotenv(ROOT / ".env", override=True)
+    token = (body or {}).get("token") or ""
+    if (body or {}).get("clear"):
+        clickup.clear_token()
+        return {"ok": True, "token_set": False}
+    try:
+        user = clickup.set_token(token)
+        return {"ok": True, "user": user, "token_set": True}
+    except Exception as e:
+        return {"ok": False, "error": str(e), "token_set": clickup.token_set()}
 
 
 @app.post("/api/upload/{kind}")
