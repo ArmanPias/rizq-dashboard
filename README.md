@@ -27,7 +27,7 @@ left alone; delete it once you see your data in the new dashboard.
 downloads to a temp folder, checks the zip, swaps in the code, reinstalls Python packages only when
 `requirements.txt` changed, and restarts the dashboard. If anything fails, nothing is changed. Your data is
 never touched: `.env`, `config.json`, `tokens/`, `credentials/`, `crm/`, `imports/`, `data-cache/`, `.venv`.
-Update right now: `cd ~/rizq-dashboard && ./update.sh` (log: `data-cache/update.log`; the running version is shown
+If GitHub's API is busy, it falls back to downloading the branch directly. Update right now: `cd ~/rizq-dashboard && ./update.sh` (log: `data-cache/update.log`; the running version is shown
 as `version` in http://127.0.0.1:8010/api/status). Turn it all off with `./uninstall-autostart.command`.
 
 ## Start it by hand (no background job)
