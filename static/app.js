@@ -42,7 +42,7 @@ function openSettings(on) {
 }
 
 function markJump() {
-  const ids = [...document.querySelectorAll("main .section[id]")].map((el) => el.id);
+  const ids = ["handoffs", ...[...document.querySelectorAll("main .section[id]")].map((el) => el.id)].filter((id) => document.getElementById(id));
   let cur = ids[0];
   for (const id of ids) {
     const el = document.getElementById(id);
@@ -126,6 +126,9 @@ function renderBanners() {
   if (m.closed_count) bits.push(`<div class="banner warn">Closed should be empty, but ${m.closed_count} task${m.closed_count === 1 ? " is" : "s are"} in Closed (counted as Lost). Ask Crew Manager to clear them.</div>`);
   if (r.insights && r.insights.spam_warning) bits.push(`<div class="banner warn">Spam warning: 500+ emails sent with 5 or fewer replies.</div>`);
   if (kpisBounceWarn(r)) bits.push(`<div class="banner warn">Bounce rate is ${pct(r.kpis.bounce_rate)} — keep it under ${pct(r.kpis.bounce_rate_max || 0.03)}.</div>`);
+  const cap = r.send_capacity || {};
+  if (cap.warmup_banner) bits.push(`<div class="banner warmup">${esc(cap.warmup_banner)}</div>`);
+  if (cap.warning) bits.push(`<div class="banner warn">Send capacity: ${cap.needed} needed today, ${cap.capacity == null ? "–" : cap.capacity} available — ${esc(cap.warning)}.</div>`);
   $("#banners").innerHTML = bits.join("");
 }
 
@@ -158,7 +161,42 @@ function renderKpis() {
     `<div class="kpi ${overdue ? "alert" : ""}"><div class="l">Overdue follow-ups</div><div class="v">${overdue}</div><div class="s">${k.followups_due_today || 0} due today · ${k.final_due || 0} final emails</div></div>`;
 }
 
+
+function dash(v) { return v === null || v === undefined ? "–" : String(v); }
+
+function renderHandoffs() {
+  const el = $("#handoffs");
+  if (!el) return;
+  const r = S.report || {};
+  const h = r.handoffs || {};
+  const steps = h.steps || [];
+  const cap = r.send_capacity || {};
+  const cards = steps.map((st) => {
+    const val = st.available === false || st.value === null || st.value === undefined ? "–" : (st.target != null ? `${st.value}<span class="s"> / ${st.target}</span>` : String(st.value));
+    return `<div class="handoff ${st.blocker ? "blocker" : ""}">
+      ${st.blocker ? '<span class="tag">Blocker</span>' : ""}
+      <div class="who">${esc(st.owner)}</div>
+      <div class="lab">${esc(st.label)}</div>
+      <div class="v">${val}</div>
+      ${st.note ? `<div class="note">${esc(st.note)}</div>` : ""}
+    </div>`;
+  }).join("");
+  const capVal = cap.available === false || cap.capacity == null ? "–" : String(cap.capacity);
+  const needVal = cap.needed == null ? "–" : String(cap.needed);
+  const capCls = cap.warning ? "capacity warn" : "capacity";
+  const capMsg = cap.warning
+    ? `<div class="warn-msg">${needVal} needed vs ${capVal} capacity — ${esc(cap.warning)}</div>`
+    : (cap.warmup_banner && (cap.available === false || cap.capacity === 0)
+        ? `<div class="note">${esc(cap.warmup_banner)} · this inbox is excluded from capacity until then</div>`
+        : `<div class="note">${cap.inboxes || 0} ready inbox${(cap.inboxes || 0) === 1 ? "" : "es"} × ${cap.inbox_cap || 35} cap${(cap.warming && cap.warming.length) ? ` · ${cap.warming.length} warming` : ""}</div>`);
+  el.innerHTML = `<div class="section" style="margin:0 0 8px"><h2>Daily handoffs</h2></div>
+    <div class="handoffs">${cards || empty("Handoff numbers will appear once the lists have rows.")}</div>
+    <div class="${capCls}"><div><div class="l">Send capacity</div><div class="v">${needVal} needed <span class="s">vs</span> ${capVal} capacity</div></div>${capMsg}</div>
+    ${h.eod_note ? `<div class="eod">${esc(h.eod_note)}</div>` : ""}`;
+}
+
 function table(cols, rows, opts = {}) {
+
   if (!rows || !rows.length) return empty(opts.empty || "None yet.");
   const head = `<tr>${cols.map((c) => `<th class="${c.num ? "num" : ""}">${c.h}</th>`).join("")}</tr>`;
   const body = rows.map((row, i) => `<tr class="${opts.rowClass ? (opts.rowClass(row) || "") : ""}">${cols.map((c) => {
@@ -213,7 +251,7 @@ function sectionPipeline(r) {
   const p = r.pipeline;
   const e = (r.meta && r.meta.empty) || {};
   const order = STAGES;
-  const cols = (groups, fmt) => `<div class="stagecols">${order.map((s) => { const it = (groups && groups[s]) || []; return `<div class="stagecol"><h4><span>${s}</span><span>${it.length}</span></h4>${it.slice(0, 8).map((x) => `<div class="it">${fmt(x)}</div>`).join("")}${it.length > 8 ? `<div class="more">+${it.length - 8} more</div>` : (it.length ? "" : `<div class="more">—</div>`)}</div>`; }).join("")}</div>`;
+  const cols = (groups, fmt) => `<div class="stagecols">${order.map((s) => { const it = (groups && groups[s]) || []; return `<div class="stagecol"><h4><span class="lab">${s}</span><span class="n">${it.length}</span></h4>${it.slice(0, 8).map((x) => `<div class="it">${fmt(x)}</div>`).join("")}${it.length > 8 ? `<div class="more">+${it.length - 8} more</div>` : (it.length ? "" : `<div class="more">—</div>`)}</div>`; }).join("")}</div>`;
   return `<section class="section" id="pipeline"><h2>Pipeline funnel</h2>
     <div class="grid2">
       ${card("Creators", p.creators_by_stage ? Object.values(p.creators_by_stage).reduce((a, b) => a + b, 0) : 0, "Conversion is the share of the previous step that reached this one.", funnelHtml(f.creator, e.creators) + (p.creator_roster && Object.values(p.creators_by_stage).some(Boolean) ? `<div style="margin-top:16px">${cols(p.creator_roster, (x) => `<b>${esc(x.name)}</b><div class="muted">${esc(x.sub || "")}</div>`)}</div>` : ""))}
@@ -267,7 +305,7 @@ function sectionLeaderboard(r) {
   const lb = r.leaderboards, rows = lb.rows || [];
   const cols = [
     { h: "Mailbox", f: (x) => `<b>${esc(x.mailbox)}</b>` },
-    { h: "Sent today", num: true, f: (x) => x.over_cap ? `<span class="flag">${x.sent_today}</span><div class="muted">over ${x.inbox_cap} cap</div>` : String(x.sent_today ?? 0) },
+    { h: "Sent today", num: true, f: (x) => x.warming ? `${x.sent_today ?? 0}<div class="muted">Warm-up until ${fmtDate(x.warming_until)}</div>` : (x.over_cap ? `<span class="flag">${x.sent_today}</span><div class="muted">over ${x.inbox_cap} cap</div>` : String(x.sent_today ?? 0)) },
     { h: "Sent 7d", k: "sent_7d", num: true },
     { h: "Sent total", k: "sent_total", num: true },
     { h: "Need reply", k: "need_reply", num: true },
@@ -297,6 +335,7 @@ function render() {
   renderHeader();
   renderBanners();
   renderKpis();
+  renderHandoffs();
   const r = S.report;
   $("#main").innerHTML = sectionQueue(r) + sectionPipeline(r) + sectionDeals(r) + sectionCalendar(r) + sectionLeaderboard(r) + sectionActivity(r);
   markJump();
@@ -323,18 +362,24 @@ async function bindSettings() {
     card("Connections", null, "Press Sync now after changing anything. The workbook is only used if ClickUp cannot be reached.",
       conn("clickup", cuExtra) + conn("crm_xlsx", `<div class="row-actions"><label class="small">Upload a backup workbook (.xlsx) <input type="file" id="upCrm" accept=".xlsx"></label></div>`) +
       conn("gmail", gmailExtra) + conn("gsheet") + conn("csv_import", `<div class="row-actions"><label class="small">Upload mail CSV <input type="file" id="upCsv" accept=".csv"></label></div>`)) +
-    card("Follow-up cadence", null, "Saved to config.json.",
+    card("Follow-up cadence", null, "Gaps are a per-step list in config (Course preset fills them). Total touches = 1 + follow-ups. Saved to config.json.",
       `<div class="form">
         <label>Follow-ups after first email (undecided: 1, or 2–3)</label><input type="number" id="cFu" min="0" max="10" value="${c.followups}">
-        <label>Gap between touches (days)</label><input type="number" id="cGap" min="1" max="30" value="${c.gap_days}">
+        <label>Fallback gap between touches (days)</label><input type="number" id="cGap" min="1" max="30" value="${c.gap_days}">
         <label>Skip weekends</label><input type="checkbox" id="cWe" ${c.skip_weekends ? "checked" : ""}>
         <label>Reply SLA (hours)</label><input type="number" id="cSla" min="1" max="240" value="${c.reply_sla_hours}">
-      </div><div class="row-actions"><button class="primary" id="saveCad">Save cadence</button><button id="preRizq">Rizq brief preset (1 follow-up, 3 days)</button><button id="preSpark">Sparkstate preset</button></div>`) +
+      </div>
+      <p class="hint">Course (4 touches): Touch 1 (Prospect→Contacted); creator FU1 after 1 business day, brand FU1 after 24h; FU2 = 2 business days after FU1 (prefer Tue/Thu, never weekend); Touch 4 (last) = 2 business days after FU2. No reply after Touch 4 → Lost “no reply”. Any reply stops the sequence → Replied. Replies older than 24h are flagged red.</p>
+      <div class="row-actions"><button class="primary" id="saveCad">Save cadence</button><button id="preRizq">Rizq brief preset (1 follow-up, 3 days)</button><button id="preCourse">Course (4 touches)</button><button id="preSpark">Sparkstate preset</button></div>`) +
     card("General", null, "",
       `<div class="form">
         <label>Daily floor — new contacts found</label><input type="number" id="gFind" min="0" value="${cfg.daily_find_target || 50}">
         <label>Daily floor — emails sent</label><input type="number" id="gTarget" min="1" value="${cfg.daily_send_target}">
         <label>Per-inbox send cap (per day)</label><input type="number" id="gCap" min="1" value="${cfg.per_inbox_send_cap || 35}">
+        <label>Outreach inboxes (one per line, or comma-separated). Capacity = ready inboxes × cap. Leave blank to use connected mailboxes.</label>
+        <textarea id="gInboxes" rows="3">${esc((cfg.outreach_inboxes || []).map((x) => typeof x === "string" ? x : (x.email || "")).join("\n"))}</textarea>
+        <label>Inbox warm-up (one per line: email, YYYY-MM-DD). A warming inbox is excluded from send capacity until that date.</label>
+        <textarea id="gWarm" rows="3">${esc((cfg.inbox_states || []).map((x) => typeof x === "string" ? x : ((x.email || "") + (x.warming_until ? ", " + x.warming_until : ""))).join("\n"))}</textarea>
         <label>Bounce-rate ceiling (percent)</label><input type="number" id="gBounce" min="0" max="100" step="0.1" value="${((cfg.bounce_rate_max || 0.03) * 100)}">
         <label>Auto-refresh (minutes, 0 = off)</label><input type="number" id="gAuto" min="0" value="${cfg.auto_refresh_minutes}">
         <label>Timezone</label><input type="text" id="gTz" value="${esc(cfg.timezone)}">
@@ -353,13 +398,19 @@ async function bindSettings() {
 
   const num = (id) => Number($(id).value);
   const saveCfg = async (patch, msg) => { S.cfg = await api("/api/config", { method: "POST", body: JSON.stringify(patch) }); setupAuto(); toast(msg || "Saved"); };
-  $("#saveCad").onclick = async () => { await saveCfg({ cadence: { followups: num("#cFu"), gap_days: num("#cGap"), skip_weekends: $("#cWe").checked, reply_sla_hours: num("#cSla") } }, "Cadence saved"); await loadReport(); };
+  $("#saveCad").onclick = async () => { await saveCfg({ cadence: { ...(c || {}), followups: num("#cFu"), gap_days: num("#cGap"), skip_weekends: $("#cWe").checked, reply_sla_hours: num("#cSla") } }, "Cadence saved"); await loadReport(); };
   $("#preRizq").onclick = async () => { await api("/api/cadence/preset/rizq", { method: "POST" }); toast("Rizq brief cadence applied"); await loadReport(); };
+  $("#preCourse").onclick = async () => { await api("/api/cadence/preset/course", { method: "POST" }); toast("Course (4 touches) cadence applied"); await loadReport(); };
   $("#preSpark").onclick = async () => { await api("/api/cadence/preset/sparkstate", { method: "POST" }); toast("Sparkstate cadence applied"); await loadReport(); };
   $("#saveGen").onclick = async () => {
     const lists = $("#cuLists").value.split(",").map((x) => x.trim()).filter(Boolean).map((x) => { const [id, type] = x.split(":"); return { id: id.trim(), type: (type || "creator").trim() }; });
     const sampleChanged = $("#gSample").checked !== !!S.cfg.sample_mode;
-    await saveCfg({ daily_send_target: num("#gTarget"), daily_find_target: num("#gFind"), per_inbox_send_cap: num("#gCap"), bounce_rate_max: num("#gBounce") / 100, auto_refresh_minutes: num("#gAuto"), timezone: $("#gTz").value.trim(), sample_mode: $("#gSample").checked,
+    const outreach_inboxes = $("#gInboxes").value.split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
+    const inbox_states = $("#gWarm").value.split("\n").map((line) => line.trim()).filter(Boolean).map((line) => {
+      const [email, until] = line.split(",").map((x) => x.trim());
+      return until ? { email, warming_until: until } : { email };
+    }).filter((x) => x.email);
+    await saveCfg({ daily_send_target: num("#gTarget"), daily_find_target: num("#gFind"), per_inbox_send_cap: num("#gCap"), bounce_rate_max: num("#gBounce") / 100, auto_refresh_minutes: num("#gAuto"), timezone: $("#gTz").value.trim(), sample_mode: $("#gSample").checked, outreach_inboxes, inbox_states,
       sources: { crm_xlsx: { path: $("#gCrm").value.trim(), enabled: true }, gmail: { lookback_days: num("#gLook") }, csv_import: { enabled: $("#gCsv").checked },
         clickup: { enabled: $("#cuOn").checked, auto_discover: false, lists }, gsheet: { enabled: $("#gsOn").checked, mode: $("#gsMode").value, export_url: $("#gsUrl").value.trim(), sheet_id: $("#gsId").value.trim(), service_account_json: $("#gsSa").value.trim() } } });
     if (sampleChanged) await getReport(); else await loadReport();

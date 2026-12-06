@@ -41,22 +41,26 @@ DEFAULT_FIELDS = {
         "email": ["Email", "Notes and othere Emails", "Video email", "Alt emails"],
         "sub_niche": ["Sub-niche", "Content sub-niche", "Niche", "Category"],
         "trade": ["Trade", "Sub-niche", "Content sub-niche"],
-        "last_contact": ["Last contact", "Last contacted", "Date contacted"],
-        "next_followup": ["Next follow-up", "Next follow up", "Follow-up date"],
+        "touch_num": ["Touch #", "Touch number", "Touches", "Touch"],
+        "last_contact": ["Last Email Date", "Last email date", "Last Email", "Last contact", "Last contacted", "Date contacted"],
+        "next_followup": ["Next Follow-up Date", "Next follow-up date", "Next Follow-up", "Next follow-up", "Next follow up", "Follow-up date"],
         "personalization": ["Personalization", "Personalization line", "Opener", "Custom line"],
         "email_verified": ["Verified email", "Email verified", "Verified"],
         "found_date": ["Date found", "Found date", "Added"],
+        "draft": ["Draft", "Draft ready", "Drafted"],
     },
     "brand": {
         "email": ["Email", "Notes and othere Emails"],
         "category": ["Category", "Brand CTG", "Trade"],
         "company": ["Brand", "Company", "Brand Name"],
         "trade": ["Trade", "Category", "Brand CTG"],
-        "last_contact": ["Last contact", "Last contacted", "Date pitched", "Date contacted"],
-        "next_followup": ["Next follow-up", "Next follow up"],
+        "touch_num": ["Touch #", "Touch number", "Touches", "Touch"],
+        "last_contact": ["Last Email Date", "Last email date", "Last Email", "Last contact", "Last contacted", "Date pitched", "Date contacted"],
+        "next_followup": ["Next Follow-up Date", "Next follow-up date", "Next Follow-up", "Next follow-up", "Next follow up"],
         "personalization": ["Personalization", "Personalization line", "Opener", "Custom line"],
         "email_verified": ["Verified email", "Email verified", "Verified"],
         "found_date": ["Date found", "Found date", "Added"],
+        "draft": ["Draft", "Draft ready", "Drafted"],
     },
     "deal": {
         "brand": ["Brand", "Brand Name", "Company"],
@@ -467,11 +471,14 @@ def _task_row(t, lid, ltype, smap, fmap):
         row["sub"] = pick_field(fields, fmap.get("sub_niche") or fmap.get("category") or [])
         row["trade"] = pick_field(fields, fmap.get("trade") or [])
         row["company"] = pick_field(fields, fmap.get("company") or [])
-        row["last_contact"] = _ms_or_iso(pick_field(fields, fmap.get("last_contact") or [])) 
+        row["last_contact"] = _ms_or_iso(pick_field(fields, fmap.get("last_contact") or []))
+        # Prefer the named Next Follow-up Date field; due_date is only a fallback.
         row["next_followup"] = _ms_or_iso(pick_field(fields, fmap.get("next_followup") or [])) or row["due_date"]
+        row["touch_num"] = _touch_num(pick_field(fields, fmap.get("touch_num") or []))
         row["personalization"] = pick_field(fields, fmap.get("personalization") or [])
         row["email_verified"] = _truthy(pick_field(fields, fmap.get("email_verified") or []))
         row["found_date"] = _ms_or_iso(pick_field(fields, fmap.get("found_date") or [])) or row["date_created"]
+        row["draft"] = _truthy(pick_field(fields, fmap.get("draft") or []))
     if ltype == "deal":
         row["brand"] = pick_field(fields, fmap.get("brand") or []) or t.get("name")
         row["creators"] = pick_field(fields, fmap.get("creators") or []) or ""
@@ -511,6 +518,18 @@ def _truthy(v):
     if s in ("no", "n", "false", "unverified", "0"):
         return False
     return True  # a non-empty personalization-like value is present
+
+
+def _touch_num(v):
+    """Parse a Touch # custom field (1, '2', 'Touch 3') without inventing a number."""
+    if v in (None, ""):
+        return None
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return int(v)
+    m = re.search(r"(\d+)", str(v).strip())
+    return int(m.group(1)) if m else None
 
 
 def _num(v):

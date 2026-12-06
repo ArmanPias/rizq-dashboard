@@ -6,7 +6,7 @@ be re-run instantly from the cached raw data whenever the mailbox selector chang
 from collections import defaultdict, Counter
 from datetime import datetime, date, timedelta
 from zoneinfo import ZoneInfo
-from .cadence import add_gap, step_label, business_days_between, next_business_day
+from .cadence import add_gap, step_label, business_days_between, next_business_day, next_touch_due, total_touches, to_date as cadence_to_date
 from .util import norm_name
 from .stages import (STAGES, RANK, FUNNEL_STEPS, REPLIED_STAGES, PRE_CONTACT_STAGES,
                      normalize_stage, deal_is_open, is_closed_status)
@@ -15,6 +15,89 @@ from .adapters import clickup as clickup_adapter
 REPLIED_STATUSES = {"interested", "not now", "no"}
 LOG_MAILBOX = "Outreach Log"
 CRM_ONLY = "CRM only (no mailbox)"
+
+
+def _parse_day(v):
+    """Parse a YYYY-MM-DD (or datetime) into a date. None if missing or unusable."""
+    if v in (None, ""):
+        return None
+    if isinstance(v, datetime):
+        return v.date()
+    if isinstance(v, date):
+        return v
+    try:
+        return date.fromisoformat(str(v).strip()[:10])
+    except ValueError:
+        return None
+
+
+def inbox_states(cfg):
+    """Collect per-inbox state from inbox_states and outreach_inboxes (dict entries)."""
+    out = {}
+    for src in ((cfg or {}).get("inbox_states") or [], (cfg or {}).get("outreach_inboxes") or []):
+        if isinstance(src, dict):
+            # {"email@x": "2026-12-20"} or {"email@x": {"warming_until": "..."}}
+            items = src.items()
+            for email, val in items:
+                rec = val if isinstance(val, dict) else {"warming_until": val}
+                rec = {**rec, "email": email}
+                if rec.get("email"):
+                    out[str(rec["email"]).strip().lower()] = rec
+            continue
+        for rec in src:
+            if isinstance(rec, str):
+                continue
+            if isinstance(rec, dict) and (rec.get("email") or rec.get("address")):
+                email = (rec.get("email") or rec.get("address")).strip().lower()
+                out[email] = rec
+    return out
+
+
+def warming_until(cfg, email):
+    """Date sends may start (exclusive of earlier days), or None if the inbox is not warming."""
+    rec = inbox_states(cfg).get((email or "").strip().lower()) or {}
+    return _parse_day(rec.get("warming_until") or rec.get("warmup_until") or rec.get("sends_start"))
+
+
+def is_warming(cfg, email, today):
+    until = warming_until(cfg, email)
+    return bool(until and today < until)
+
+
+def outreach_inboxes(cfg, mailboxes, today):
+    """Ready vs warming outreach mailboxes. Capacity uses ready inboxes only."""
+    raw = (cfg or {}).get("outreach_inboxes") or []
+    emails = []
+    for x in raw:
+        if isinstance(x, str) and x.strip():
+            emails.append(x.strip())
+        elif isinstance(x, dict) and (x.get("email") or x.get("address")):
+            emails.append((x.get("email") or x.get("address")).strip())
+    if not emails:
+        emails = [m for m in (mailboxes or []) if m and m not in (LOG_MAILBOX, CRM_ONLY)]
+    # Known warming inboxes still count as listed even when nothing is connected yet.
+    for email in inbox_states(cfg):
+        if email and email not in {e.lower() for e in emails}:
+            # Only add when we have no connected/configured list to extend? If outreach_inboxes
+            # was empty and mailboxes empty, surface configured warming inboxes so capacity
+            # can explain a zero with the warm-up banner instead of inventing nothing.
+            if not raw and not mailboxes:
+                emails.append(email)
+    seen, listed = set(), []
+    for e in emails:
+        k = e.lower()
+        if k in seen:
+            continue
+        seen.add(k)
+        listed.append(e)
+    ready, warming = [], []
+    for e in listed:
+        until = warming_until(cfg, e)
+        if until and today < until:
+            warming.append({"email": e, "warming_until": until.isoformat(), "sends_start": until.isoformat()})
+        else:
+            ready.append(e)
+    return {"listed": listed, "ready": ready, "warming": warming}
 
 
 def _dt(s, tz):
@@ -35,13 +118,20 @@ def _d(s, tz):
 
 
 def _ds(d):
-    return d.isoformat() if d else None
+    if not d:
+        return None
+    if isinstance(d, datetime):
+        return d.date().isoformat()
+    if isinstance(d, date):
+        return d.isoformat()
+    return str(d)[:10]
 
 
 class Contact:
     __slots__ = ("key", "name", "type", "company", "stage", "reply_status", "emails", "followup_num",
                  "manual_last", "override", "sub", "gate", "score", "row", "source", "clickup_status",
-                 "msgs", "aliases", "trade", "personalization", "email_verified", "found_date")
+                 "msgs", "aliases", "trade", "personalization", "email_verified", "found_date",
+                 "touch_num", "draft")
 
     def __init__(self, **kw):
         for k in self.__slots__:
@@ -111,6 +201,10 @@ def build_contacts(crm, clickup, tz, use_crm=True):
                 hit.email_verified = t.get("email_verified")
             if t.get("found_date") or t.get("date_created"):
                 hit.found_date = _d(t.get("found_date") or t.get("date_created"), tz) or hit.found_date
+            if t.get("touch_num") is not None:
+                hit.touch_num = t.get("touch_num")
+            if t.get("draft") is not None:
+                hit.draft = t.get("draft")
         else:
             c = Contact(key=f"clickup:{t['id']}", name=t["name"], type=typ,
                         company=t.get("company"),
@@ -122,7 +216,9 @@ def build_contacts(crm, clickup, tz, use_crm=True):
                         trade=t.get("trade"),
                         personalization=t.get("personalization"),
                         email_verified=t.get("email_verified"),
-                        found_date=_d(t.get("found_date") or t.get("date_created"), tz))
+                        found_date=_d(t.get("found_date") or t.get("date_created"), tz),
+                        touch_num=t.get("touch_num"),
+                        draft=t.get("draft"))
             contacts.append(c)
             by_name.setdefault(norm_name(c.name), c)
             for e in c.emails:
@@ -195,10 +291,28 @@ def attach_messages(contacts, messages, tz):
     return contacts + list(extra.values()), unmatched
 
 
+def _due_status(due, today, now):
+    if due is None:
+        return None
+    if isinstance(due, datetime):
+        due_day = due.date()
+        try:
+            late = due < now
+        except TypeError:
+            late = due_day < today
+        if late:
+            return "overdue"
+        return "today" if due_day == today else "upcoming"
+    if due < today:
+        return "overdue"
+    return "today" if due == today else "upcoming"
+
+
 def contact_state(c, msgs, cad, today, now):
-    followups, gap, skip = int(cad["followups"]), int(cad["gap_days"]), bool(cad["skip_weekends"])
-    sla = float(cad["reply_sla_hours"])
-    total = 1 + followups
+    followups = int(cad.get("followups") or 0)
+    total = total_touches(cad)
+    followups = total - 1
+    sla = float(cad.get("reply_sla_hours") or 24)
     sent = [m for m in msgs if m["direction"] == "sent"]
     recv = [m for m in msgs if m["direction"] == "received"]
     stage = c.stage if c.stage in STAGES else normalize_stage(c.stage)
@@ -206,12 +320,26 @@ def contact_state(c, msgs, cad, today, now):
         stage = "Contacted"
     rs = (c.reply_status or "").lower()
     replied = bool(recv) or rs in REPLIED_STATUSES or stage in REPLIED_STAGES
+    # Any reply stops the sequence and moves the contact to Replied (unless already further along).
+    if replied and stage in PRE_CONTACT_STAGES | {"Contacted"}:
+        stage = "Replied"
+    last_sent_dt = sent[-1]["_dt"] if sent else None
+    touch_num = getattr(c, "touch_num", None)
     if sent:
         touches = len(sent)
         last_sent = sent[-1]["_dt"].date()
+    elif touch_num is not None:
+        touches = int(touch_num)
+        last_sent = c.manual_last if touches else None
+        last_sent_dt = last_sent
+    elif c.followup_num is not None and stage not in PRE_CONTACT_STAGES:
+        touches = int(c.followup_num) + 1
+        last_sent = c.manual_last
+        last_sent_dt = last_sent
     else:
-        touches = int(c.followup_num) + 1 if c.followup_num is not None and stage != "Prospect" else (1 if stage != "Prospect" else 0)
-        last_sent = c.manual_last if stage != "Prospect" else None
+        touches = 0 if stage in PRE_CONTACT_STAGES else (1 if stage == "Contacted" else 0)
+        last_sent = c.manual_last if touches else None
+        last_sent_dt = last_sent
     last_msg = msgs[-1] if msgs else None
     last_contact = max([d for d in [last_msg["_dt"].date() if last_msg else None, c.manual_last] if d], default=None)
     awaiting = bool(last_msg and last_msg["direction"] == "received" and stage != "Lost")
@@ -224,6 +352,7 @@ def contact_state(c, msgs, cad, today, now):
         "personalization": getattr(c, "personalization", None),
         "email_verified": getattr(c, "email_verified", None),
         "ready": bool(getattr(c, "personalization", None) and getattr(c, "email_verified", None) is True and c.emails),
+        "draft": getattr(c, "draft", None),
         "source": c.source, "row": c.row, "clickup_status": c.clickup_status,
         "touches": touches, "total_touches": total, "replied": replied,
         "last_contact": _ds(last_contact), "last_sent": _ds(last_sent),
@@ -232,25 +361,30 @@ def contact_state(c, msgs, cad, today, now):
         "sla_breached": bool(awaiting and age_h > sla),
         "last_subject": last_msg["subject"] if last_msg else None,
         "owner_mailbox": last_msg["mailbox"] if last_msg else None,
-        "next_due": None, "next_step": None, "is_final": False, "due_status": None,
-        "sequence_done": False, "missing_date": False, "planned": [],
+        "next_due": None, "next_due_at": None, "next_step": None, "is_final": False, "due_status": None,
+        "sequence_done": False, "missing_date": False, "planned": [], "lost_reason": None,
     }
     in_cadence = stage == "Contacted" and not replied and touches > 0
     if in_cadence and touches < total:
-        due = c.override or (add_gap(last_sent, gap, skip) if last_sent else None)
+        # Prefer a Next Follow-up Date typed in ClickUp (e.g. out-of-office push).
+        due = c.override or (next_touch_due(last_sent_dt or last_sent, c.type, touches - 1, cad) if (last_sent_dt or last_sent) else None)
         if due is None:
             st["missing_date"] = True
         else:
             st["next_due"] = _ds(due)
-            st["next_step"] = step_label(touches, followups)
+            st["next_due_at"] = due.isoformat() if isinstance(due, datetime) else _ds(due)
+            st["next_step"] = step_label(touches, followups, cad)
             st["is_final"] = touches == followups
-            st["due_status"] = "overdue" if due < today else ("today" if due == today else "upcoming")
+            st["due_status"] = _due_status(due, today, now)
             d = due
             for i in range(touches, total):
-                st["planned"].append({"date": _ds(d), "step": step_label(i, followups)})
-                d = add_gap(d, gap, skip)
+                st["planned"].append({"date": _ds(d), "step": step_label(i, followups, cad)})
+                if i + 1 < total:
+                    d = next_touch_due(d, c.type, i, cad)
     elif in_cadence and touches >= total:
         st["sequence_done"] = True
+        st["stage"] = "Lost"
+        st["lost_reason"] = cad.get("lost_reason") or "no reply"
     return st
 
 
@@ -428,7 +562,7 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
         idx, got_reply = 0, False
         for m in ms:
             if m["direction"] == "sent":
-                label = "Our reply" if got_reply else step_label(idx, int(cad["followups"]))
+                label = "Our reply" if got_reply else step_label(idx, int(cad.get("followups") or 0), cad)
                 idx += 0 if got_reply else 1
             elif m["direction"] == "bounce":
                 label = "Bounce"
@@ -503,7 +637,10 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
         r["replied_contacts"] = len(replied_by[mb])
         r["reply_rate"] = _rate(r["replied_contacts"], r["contacts_emailed"])
         r["inbox_cap"] = inbox_cap
-        r["over_cap"] = r["sent_today"] > inbox_cap
+        r["warming"] = is_warming(cfg, r["mailbox"], today)
+        r["warming_until"] = warming_until(cfg, r["mailbox"]).isoformat() if warming_until(cfg, r["mailbox"]) else None
+        # Warming inboxes are not flagged for being over cap or for sending nothing.
+        r["over_cap"] = (not r["warming"]) and r["sent_today"] > inbox_cap
         r["bounce_rate"] = _rate(r["bounces"], r["sent_total"]) if r["bounces"] or r["sent_total"] else None
     rows = sorted(lb.values(), key=lambda r: (r["mailbox"] == CRM_ONLY, -r["sent_7d"], -r["sent_total"], -(r["reply_rate"] or 0)))
     for i, r in enumerate([r for r in rows if r["mailbox"] != CRM_ONLY], start=1):
@@ -537,7 +674,8 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
             out.setdefault(it["stage"] if it["stage"] in STAGES else "Prospect", []).append(it)
         return out
     roster = by_stage([{"name": s["name"], "stage": s["stage"], "sub": s["sub"], "email": s["email"],
-                        "last_contact": s["last_contact"], "replied": s["replied"]} for s in full if s["type"] == "creator"])
+                        "last_contact": s["last_contact"], "replied": s["replied"],
+                        "lost_reason": s.get("lost_reason")} for s in full if s["type"] == "creator"])
     companies = {}
     def score(x):
         return 99 if x == "Won" else (-1 if x == "Lost" else RANK.get(x, 0))
@@ -698,13 +836,110 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
             "backup": "idle" if live else "in_use",
         },
     }
+    # ---------- Daily handoffs (Crew Manager) + send capacity ----------
+    find_target = int(cfg.get("daily_find_target") or 50)
+    send_target = int(cfg.get("daily_send_target") or 50)
+    # Prospects added today: found_date is real when ClickUp (or a found-date field) provides it.
+    prospects_today = sum(1 for s in full if s.get("found_date") == _ds(today))
+    first_emails_due = sum(
+        1 for s in full
+        if s["stage"] in PRE_CONTACT_STAGES and s["touches"] == 0 and s.get("email")
+    )
+    # Draft count only when a draft field is actually present on at least one row.
+    draft_rows = [s for s in full if s.get("draft") is not None]
+    drafts_available = bool(draft_rows)
+    drafts_ready = sum(1 for s in draft_rows if s.get("draft") is True)
+    fu_due_n = sum(1 for s in view if s["due_status"] in ("overdue", "today"))
+    replies_unanswered = len(waiting)
+    overdue_fu = overdue_n
+    inbox_load = replies_unanswered + overdue_fu
+
+    def _step(sid, owner, label, value, target=None, available=True, note=None, short=None):
+        display = "–" if not available or value is None else (
+            f"{value} / {target}" if target is not None else str(value)
+        )
+        if short is None:
+            short = bool(available and value is not None and target is not None and value < target)
+        return {"id": sid, "owner": owner, "label": label, "value": value if available else None,
+                "target": target, "display": display, "available": available, "short": short,
+                "blocker": False, "note": note}
+
+    handoff_steps = [
+        _step("researcher", "Researcher", "Prospects added today", prospects_today, find_target, True),
+        _step("outreach", "Outreach", "Drafts / first emails due",
+              first_emails_due, send_target, True,
+              note=None if drafts_available else "Drafts – (no draft field yet)"),
+        _step("arman", "Arman", "Sends today", sent_today, None, True, short=False),
+        _step("inbox", "Inbox & Ops", "Replies unanswered + follow-ups overdue",
+              inbox_load, None, True,
+              note=f"{replies_unanswered} unanswered · {overdue_fu} overdue",
+              short=inbox_load > 0),
+    ]
+    blocker_id = None
+    for step in handoff_steps:
+        if step["short"] and blocker_id is None:
+            step["blocker"] = True
+            blocker_id = step["id"]
+    handoffs = {
+        "steps": handoff_steps, "blocker": blocker_id,
+        "eod_note": "Inbox & Ops posts an end-of-day summary in the IMA Team room; this view does not ingest it.",
+    }
+
+    boxes = outreach_inboxes(cfg, mailboxes, today)
+    cap_n = int(cfg.get("per_inbox_send_cap") or 35)
+    ready_n = len(boxes["ready"])
+    capacity_available = bool(boxes["listed"])
+    capacity = (ready_n * cap_n) if capacity_available else None
+    needed = first_emails_due + fu_due_n
+    over = bool(capacity_available and capacity is not None and needed > capacity)
+    # If every listed inbox is still warming, prefer the warm-up banner over a red
+    # "add a warmed inbox" / zero-send warning. A ready inbox that is still short still warns.
+    warming_explains = bool(boxes["warming"]) and not boxes["ready"]
+    warn = over and not warming_explains
+    # Surface known warming inboxes even when they are not in the connected list, so the
+    # banner can appear (they still do not count toward capacity unless listed).
+    seen_w = {w["email"].lower() for w in boxes["warming"]}
+    for email, rec in inbox_states(cfg).items():
+        until = warming_until(cfg, email)
+        if until and today < until and email not in seen_w:
+            boxes["warming"].append({"email": rec.get("email") or email, "warming_until": until.isoformat(), "sends_start": until.isoformat()})
+            seen_w.add(email)
+    banner = None
+    if boxes["warming"]:
+        labels = []
+        for d0 in sorted({w["sends_start"] for w in boxes["warming"]}):
+            dd = date.fromisoformat(d0)
+            labels.append(dd.strftime("%b ") + str(dd.day))
+        banner = "Warm-up: sends start ~" + ", ".join(labels)
+    send_capacity = {
+        "needed": needed,
+        "first_emails_due": first_emails_due,
+        "followups_due": fu_due_n,
+        "capacity": capacity,
+        "inboxes": ready_n,
+        "inboxes_listed": len(boxes["listed"]),
+        "inbox_cap": cap_n,
+        "inbox_list": boxes["ready"],
+        "warming": boxes["warming"],
+        "available": capacity_available,
+        "over": over,
+        "warning": "add a warmed inbox" if warn else None,
+        "warmup_banner": banner,
+        "warming_inboxes": boxes["warming"],
+    }
+
+    kpis["send_needed"] = needed
+    kpis["send_capacity"] = capacity
+    kpis["send_capacity_warning"] = bool(warn)
+    kpis["warming_inboxes"] = len(boxes["warming"])
+
     return {
         "generated_at": now.isoformat(), "today": _ds(today), "timezone": str(tz),
         "selected_mailboxes": sel, "mailboxes": mailboxes, "cadence": cad,
         "kpis": kpis, "action_items": action, "insights": insights, "calendar": calendar,
         "calendar_7d": calendar_7d,
         "leaderboards": leaderboards, "todays_log": todays, "pipeline": pipeline,
-        "meta": meta,
+        "meta": meta, "handoffs": handoffs, "send_capacity": send_capacity,
         "data_notes": {"unmatched_messages": unmatched, "crm_file": crm.get("file"),
                        "creators": 0 if live else len(crm.get("creators", [])),
                        "brand_rows": 0 if live else len(crm.get("brands", [])),

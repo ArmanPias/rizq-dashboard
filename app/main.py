@@ -5,7 +5,7 @@ from fastapi import FastAPI, HTTPException, UploadFile, File, Body
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from . import config, service
-from .config import ROOT, IMPORTS_DIR, CADENCE_RIZQ, CADENCE_SPARKSTATE
+from .config import ROOT, IMPORTS_DIR, CADENCE_PRESETS
 from .adapters import gmail, clickup
 
 load_dotenv(ROOT / ".env")
@@ -65,7 +65,7 @@ def set_config(patch: dict = Body(...)):
 
 @app.post("/api/cadence/preset/{name}")
 def preset(name: str):
-    p = {"rizq": CADENCE_RIZQ, "sparkstate": CADENCE_SPARKSTATE}.get(name)
+    p = CADENCE_PRESETS.get((name or "").strip().lower())
     if not p:
         raise HTTPException(404, "Unknown preset")
     return config.update({"cadence": dict(p)})

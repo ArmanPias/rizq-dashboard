@@ -13,9 +13,31 @@ for d in (CACHE_DIR, TOKENS_DIR, CREDS_DIR, IMPORTS_DIR):
     d.mkdir(exist_ok=True)
 
 # Rizq brief: first email + 1 follow-up, 3-day gap.
-CADENCE_RIZQ = {"followups": 1, "gap_days": 3, "skip_weekends": True, "reply_sla_hours": 24}
+CADENCE_RIZQ = {
+    "followups": 1, "gap_days": 3, "skip_weekends": True, "reply_sla_hours": 24,
+    "gaps": [{"business_days": 3, "skip_weekends": True}],
+}
 # Old Sparkstate Outreaches dashboard: 5 touches, 2 business days apart, 24h SLA.
-CADENCE_SPARKSTATE = {"followups": 4, "gap_days": 2, "skip_weekends": True, "reply_sla_hours": 24}
+CADENCE_SPARKSTATE = {
+    "followups": 4, "gap_days": 2, "skip_weekends": True, "reply_sla_hours": 24,
+    "gaps": [{"business_days": 2, "skip_weekends": True} for _ in range(4)],
+}
+# Researcher course sequence (IMA Team, Dec 6 2026): 4 touches.
+# Gaps is a per-step list (after Touch 1, after FU1, after FU2):
+#   Creators: FU1 = 1 business day after Touch 1; FU2 = 2 business days after FU1;
+#             Touch 4 (last) = 2 business days after FU2 (prefer Tue/Thu, never weekend).
+#   Brands: FU1 after 24h, then the same 2-business-day gaps.
+# No reply after Touch 4 → Lost, reason "no reply". Any reply stops the sequence.
+CADENCE_COURSE = {
+    "followups": 3, "gap_days": 2, "skip_weekends": True, "reply_sla_hours": 24,
+    "total_touches": 4, "lost_reason": "no reply",
+    "gaps": [
+        {"creator_business_days": 1, "brand_hours": 24, "skip_weekends": True},
+        {"business_days": 2, "prefer_tue_thu": True, "skip_weekends": True},
+        {"business_days": 2, "prefer_tue_thu": True, "skip_weekends": True},
+    ],
+}
+CADENCE_PRESETS = {"rizq": CADENCE_RIZQ, "sparkstate": CADENCE_SPARKSTATE, "course": CADENCE_COURSE}
 
 DEFAULTS = {
     "agency_name": "Rizq Creation",
@@ -26,6 +48,15 @@ DEFAULTS = {
     "daily_find_target": 50,          # new contacts to find per day (floor)
     "per_inbox_send_cap": 35,         # soft cap on emails per mailbox per day
     "bounce_rate_max": 0.03,          # warn when bounce rate exceeds this
+    # Outreach mailboxes used for send-capacity (inboxes × per_inbox_send_cap).
+    # Empty = use connected mailboxes. Configure when the inbox list is known.
+    "outreach_inboxes": [],
+    # Per-inbox state. An inbox with warming_until (YYYY-MM-DD) is excluded from send
+    # capacity until that date (sends may start on that day). Arman's inbox is in warm-up
+    # until about Dec 20, 2026.
+    "inbox_states": [
+        {"email": "arman@rizqcreation.us", "warming_until": "2026-12-20"},
+    ],
 
     "auto_refresh_minutes": 5,          # 0 = off
     "agency_cut": 0.20,                 # used when the Deals tab has no computed cut
@@ -80,13 +111,20 @@ DEFAULTS = {
     # add them here (or in Settings later) without a code change. Absence is fine.
     "clickup_fields": {
         "creator": {"email": ["Email"], "sub_niche": ["Sub-niche"], "trade": ["Trade"],
-                    "last_contact": ["Last contact"], "next_followup": ["Next follow-up"],
+                    "touch_num": ["Touch #", "Touch number", "Touches", "Touch"],
+                    "last_contact": ["Last Email Date", "Last email date", "Last Email", "Last contact"],
+                    "next_followup": ["Next Follow-up Date", "Next follow-up date", "Next Follow-up", "Next follow-up"],
                     "personalization": ["Personalization", "Personalization line", "Opener"],
-                    "email_verified": ["Verified email", "Email verified", "Verified"]},
+                    "email_verified": ["Verified email", "Email verified", "Verified"],
+                    "draft": ["Draft", "Draft ready", "Drafted"]},
         "brand": {"email": ["Email"], "category": ["Category"], "company": ["Brand"],
-                  "trade": ["Trade"], "last_contact": ["Last contact"], "next_followup": ["Next follow-up"],
+                  "trade": ["Trade"],
+                  "touch_num": ["Touch #", "Touch number", "Touches", "Touch"],
+                  "last_contact": ["Last Email Date", "Last email date", "Last Email", "Last contact"],
+                  "next_followup": ["Next Follow-up Date", "Next follow-up date", "Next Follow-up", "Next follow-up"],
                   "personalization": ["Personalization", "Personalization line", "Opener"],
-                  "email_verified": ["Verified email", "Email verified", "Verified"]},
+                  "email_verified": ["Verified email", "Email verified", "Verified"],
+                  "draft": ["Draft", "Draft ready", "Drafted"]},
         "deal": {"brand": ["Brand"], "creators": ["Creators"], "creator_price": ["Creator price"],
                  "cut": ["Agency cut"], "brand_total": ["Brand total", "Value"],
                  "deadline": ["Deadline"], "delivered": ["Delivered"], "payment": ["Payment"],
