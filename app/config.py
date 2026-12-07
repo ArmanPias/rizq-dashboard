@@ -56,6 +56,7 @@ DEFAULTS = {
     # until about Dec 20, 2026.
     "inbox_states": [
         {"email": "arman@rizqcreation.us", "warming_until": "2026-12-20"},
+        {"email": "pias@rizqcreation.us", "warming_until": "2026-12-20"},
     ],
 
     "auto_refresh_minutes": 5,          # 0 = off
