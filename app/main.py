@@ -12,6 +12,14 @@ load_dotenv(ROOT / ".env")
 app = FastAPI(title="Rizq Creation Dashboard", docs_url="/api/docs", redoc_url=None)
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
+@app.middleware("http")
+async def _no_stale_static(request, call_next):
+    resp = await call_next(request)
+    if request.url.path.startswith("/static/"):
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
 
 @app.get("/")
 def index():
