@@ -71,6 +71,8 @@ LOG_COLUMNS = {
     "creator_id": ["Creator ID"], "touch": ["Touch #", "Touch"],
     "type": ["Type"], "subject": ["Subject"], "thread": ["Gmail thread link", "Thread"],
     "logged_by": ["Logged by"],
+    "contact_key": ["Contact key"],
+    "cta": ["CTA variant"],
 }
 
 
@@ -411,9 +413,18 @@ def _log_rows(rows, today):
         d = parse_date(cell(r, cm["date"]), today)
         if not d:
             continue
+        # Creator ID (creators) or Contact key (brands); guarded because a bare "Contact" header
+        # would otherwise prefix-match "Contact key".
+        kid = None
+        for k in ("creator_id", "contact_key"):
+            i = cm.get(k)
+            if i is not None and _n(headers[i]) in (_n("Creator ID"), _n("Contact key")):
+                kid = cell(r, i) or kid
         out.append({"date": iso(d), "inbox": (cell(r, cm["inbox"]) or "").lower() or None,
                     "name": cell(r, cm["name"]) or None, "type": cell(r, cm["type"]) or "Initial",
-                    "touch": to_int(cell(r, cm["touch"])), "subject": cell(r, cm["subject"]) or None})
+                    "touch": to_int(cell(r, cm["touch"])), "subject": cell(r, cm["subject"]) or None,
+                    "key": kid or None, "cta": (cell(r, cm.get("cta")) or "").strip().upper() or None,
+                    "order": i})
     return out
 
 

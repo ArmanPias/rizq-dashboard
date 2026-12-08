@@ -3,6 +3,7 @@
 Pure function of (crm data, messages, clickup tasks, config, now, selected mailboxes), so it can
 be re-run instantly from the cached raw data whenever the mailbox selector changes.
 """
+import re
 from collections import defaultdict, Counter
 from datetime import datetime, date, timedelta
 from zoneinfo import ZoneInfo
@@ -422,19 +423,131 @@ def _rate(n, d):
     return round(n / d, 4) if d else None
 
 
-def sheet_log_rows(clickup, tz):
-    """Every Outreach Log row (creators and brands combined) as a sent event, whether or not it
-    matches a contact: these are what count against each inbox's daily cap."""
+def log_category(typ):
+    """Outreach Log Type -> send | reply | bounce | optout | other.
+    Reply variants look like "Reply – interested" (en dash or hyphen). A blank Type is a send
+    (old logs had no Type)."""
+    t = re.sub(r"\s+", " ", str(typ or "").replace("\u2013", "-").replace("\u2014", "-").strip().lower())
+    if not t or t in ("initial", "follow-up", "follow up", "followup"):
+        return "send"
+    if t.startswith("reply"):
+        return "reply"
+    if t.startswith("bounce"):
+        return "bounce"
+    if t.startswith("opt"):
+        return "optout"
+    return "other"
+
+
+def log_is_positive(typ):
+    t = str(typ or "").replace("\u2013", "-").replace("\u2014", "-").lower()
+    return "interested" in t and "not interested" not in t
+
+
+def sheet_log_rows(clickup, tz, sends_only=True):
+    """Outreach Log rows (creators and brands combined) as events, whether or not they match a
+    contact: the sends are what count against each inbox's daily cap. Reply, Bounce and Opt-out rows
+    are not sends; with sends_only=False every row is returned (see log_performance)."""
     out = []
     for r in (clickup or {}).get("log_sends") or []:
+        cat = log_category(r.get("type"))
+        if sends_only and cat != "send":
+            continue
         dt = _dt((r.get("date") or "") + "T12:00:00", tz)
         if dt:
             out.append({"id": f"sheetlog:{len(out)}", "thread_id": None, "mailbox": r.get("inbox") or LOG_MAILBOX,
                         "direction": "sent", "date": dt.isoformat(), "_dt": dt, "kind": r.get("kind"),
                         "counterpart_email": None, "counterpart_name": r.get("name"),
                         "subject": r.get("subject") or (r.get("type") or "Outreach"), "source": "log",
-                        "step": r.get("touch"), "log_type": r.get("type")})
+                        "step": r.get("touch"), "log_type": r.get("type"), "log_cat": cat,
+                        "log_key": r.get("key"), "cta": r.get("cta"), "log_order": r.get("order") or 0})
     return out
+
+
+CTA_MIN_SENDS = 100
+
+
+def log_performance(rows):
+    """Reply / positive-reply / bounce rates from Outreach Log rows (all categories).
+    Each Reply or Bounce row is attributed to the most recent send (Initial / Follow-up) for the same
+    creator/contact (Creator ID or Contact key, else name) on or before its date; that send's Touch #
+    and CTA variant are used. Rates are per send row."""
+    def ident(m, by_name=False):
+        k = None if by_name else m.get("log_key")
+        return (m.get("kind") or "", "k:" + str(k).strip().lower()) if k else \
+            (m.get("kind") or "", "n:" + norm_name(m.get("counterpart_name")))
+
+    sends = [m for m in rows if m.get("log_cat") == "send"]
+    by_id, by_name = defaultdict(list), defaultdict(list)
+    for i, m in enumerate(sends):
+        m = dict(m, _i=i)
+        by_id[ident(m)].append(m)
+        by_name[ident(m, True)].append(m)
+
+    def attributed(m):
+        cands = by_id.get(ident(m)) or []
+        if not cands or not m.get("log_key"):
+            cands = by_name.get(ident(m, True)) or cands
+        def on_or_before(c):
+            cd, md = c["_dt"].date(), m["_dt"].date()
+            if cd != md:
+                return cd < md
+            # Same day and same log: the send must be listed above the reply/bounce row.
+            return c.get("kind") != m.get("kind") or (c.get("log_order") or 0) <= (m.get("log_order") or 0)
+        prior = [c for c in cands if on_or_before(c)]
+        if not prior:
+            return None
+        return max(prior, key=lambda c: (c["_dt"].date(), c.get("log_order") or 0, c["_i"]))
+
+    def blank():
+        return {"sends": 0, "replies": 0, "positive": 0, "bounces": 0}
+
+    overall, inbox, touch, cta = blank(), defaultdict(blank), defaultdict(blank), defaultdict(blank)
+    for m in sends:
+        overall["sends"] += 1
+        inbox[m["mailbox"]]["sends"] += 1
+        touch[m.get("step")]["sends"] += 1
+        cta[m.get("cta")]["sends"] += 1
+    unattributed = 0
+    for m in rows:
+        cat = m.get("log_cat")
+        if cat not in ("reply", "bounce"):
+            continue
+        a = attributed(m)
+        fields = []
+        if cat == "reply":
+            fields.append("replies")
+            if log_is_positive(m.get("log_type")):
+                fields.append("positive")
+        else:
+            fields.append("bounces")
+        boxes = [overall, inbox[(a or m)["mailbox"]]]
+        if a is None:
+            if cat == "reply":
+                unattributed += 1
+        else:
+            boxes += [touch[a.get("step")], cta[a.get("cta")]]
+        for b in boxes:
+            for f in fields:
+                b[f] += 1
+
+    def rates(b):
+        return {**b, "reply_rate": _rate(b["replies"], b["sends"]),
+                "positive_reply_rate": _rate(b["positive"], b["sends"]),
+                "bounce_rate": _rate(b["bounces"], b["sends"])}
+
+    def tkey(k):
+        return (k is None, k if isinstance(k, int) else 0)
+
+    return {
+        "overall": rates(overall),
+        "by_inbox": [dict(rates(b), inbox=k) for k, b in sorted(inbox.items(), key=lambda x: str(x[0]))],
+        "by_touch": [dict(rates(b), touch=k) for k, b in sorted(touch.items(), key=lambda x: tkey(x[0]))],
+        "by_cta": [dict(rates(b), cta=k or "Untagged", too_early=b["sends"] < CTA_MIN_SENDS)
+                   for k, b in sorted(cta.items(), key=lambda x: (x[0] is None, str(x[0])))],
+        "cta_min_sends": CTA_MIN_SENDS,
+        "unattributed_replies": unattributed,
+    }
 
 
 STATUS_ORDER = ["New", "Prospect", "Contacted", "Replied", "Negotiating", "Won", "Lost", "Closed"]
@@ -468,9 +581,10 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
 
     contacts = build_contacts(crm, clickup, tz, use_crm=use_crm)
     all_msgs = list(messages)
-    log_sent = []
+    log_sent, log_all = [], []
     if sheets_mode:
         log_sent = sheet_log_rows(clickup, tz) if live else []
+        log_all = sheet_log_rows(clickup, tz, sends_only=False) if live else []
         all_msgs += [{k: v for k, v in m.items() if k != "_dt"} for m in log_sent]
     elif live:
         all_msgs += clickup_adapter.activity_messages(clickup, cfg)
@@ -1139,6 +1253,7 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
         "kpis": kpis, "action_items": action, "insights": insights, "calendar": calendar,
         "calendar_7d": calendar_7d,
         "leaderboards": leaderboards, "todays_log": todays, "pipeline": pipeline,
+        "log_performance": log_performance([m for m in log_all if sel_set is None or m["mailbox"] in sel_set]) if sheets_mode else None,
         "meta": meta, "handoffs": handoffs, "send_capacity": send_capacity,
         "inbox_today": inbox_today,
         "brand_book": book if sheets_mode else None,

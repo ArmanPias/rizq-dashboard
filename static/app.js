@@ -367,7 +367,32 @@ function sectionInboxes(r) {
   return `<section class="section" id="leaderboard"><h2>Sends today per inbox</h2>` +
     card("Inboxes", rows.length, "Counted from the Creator and Brand Outreach Logs combined, against each inbox's daily cap. Follow-ups are counted first.",
       rows.length ? table(cols, rows) + `<div class="small muted" style="margin-top:8px">${sh.log_rows_today || 0} send${sh.log_rows_today === 1 ? "" : "s"} logged today · ${sh.log_rows || 0} in the logs</div>` : empty("No outreach inboxes are set yet. They come from the Settings tab of the Creator Tracker.")) +
-    `</section>`;
+    logPerfHtml(r) + `</section>`;
+}
+
+function logPerfHtml(r) {
+  const lp = r.log_performance;
+  if (!lp) return "";
+  const o = lp.overall || {};
+  const minCta = lp.cta_min_sends || 100;
+  const kpis = `<div class="grid3" style="margin-bottom:12px">
+      <div class="kpi accent"><div class="l">Reply rate</div><div class="v">${pct(o.reply_rate)}</div><div class="s">${o.replies || 0} repl${o.replies === 1 ? "y" : "ies"} / ${o.sends || 0} sends</div></div>
+      <div class="kpi"><div class="l">Positive reply rate</div><div class="v">${pct(o.positive_reply_rate)}</div><div class="s">${o.positive || 0} interested</div></div>
+      <div class="kpi"><div class="l">Bounce rate</div><div class="v">${pct(o.bounce_rate)}</div><div class="s">${o.bounces || 0} bounce${o.bounces === 1 ? "" : "s"}</div></div>
+    </div>`;
+  const rateCols = (first) => [first,
+    { h: "Sends", k: "sends", num: true },
+    { h: "Replies", k: "replies", num: true },
+    { h: "Reply rate", num: true, f: (x) => pct(x.reply_rate) },
+    { h: "Positive", num: true, f: (x) => pct(x.positive_reply_rate) },
+    { h: "Bounces", k: "bounces", num: true }];
+  const inbox = table(rateCols({ h: "Inbox", f: (x) => `<b>${esc(x.inbox)}</b>` }), lp.by_inbox || [], { empty: "No logged sends yet." });
+  const touch = table(rateCols({ h: "Touch #", f: (x) => x.touch == null ? "–" : String(x.touch) }), lp.by_touch || [], { empty: "No logged sends yet." });
+  const cta = table(rateCols({ h: "CTA variant", f: (x) => `<b>${esc(x.cta)}</b>${x.too_early && x.cta !== "Untagged" ? ' <span class="pill">too early</span>' : ""}` }), lp.by_cta || [], { empty: "No logged sends yet." });
+  const note = `From the Creator and Brand Outreach Logs. Only Initial and Follow-up rows count as sends; each reply or bounce is credited to the latest send to that creator or contact. A CTA variant is "too early" to judge under ${minCta} sends.` +
+    (lp.unattributed_replies ? ` ${lp.unattributed_replies} repl${lp.unattributed_replies === 1 ? "y" : "ies"} had no earlier send to credit.` : "");
+  return `<div style="margin-top:12px">` + card("Reply and bounce rates", null, note,
+    kpis + `<div class="grid3">${card("By inbox", null, "", inbox)}${card("By touch #", null, "", touch)}${card("By CTA variant", null, "", cta)}</div>`) + `</div>`;
 }
 
 function sectionDeals(r) {
