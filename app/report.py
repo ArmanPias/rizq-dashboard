@@ -998,7 +998,7 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
     prospects_today = sum(1 for s in full if s.get("found_date") == _ds(today))
     first_emails_due = sum(
         1 for s in full
-        if s["stage"] in PRE_CONTACT_STAGES and s["touches"] == 0 and s.get("email") and not s.get("dnc")
+        if s["stage"] in PRE_CONTACT_STAGES and s["touches"] == 0 and s.get("email") and not s.get("dnc") and not not_started(s)
     )
     # Draft count only when a draft field is actually present on at least one row.
     draft_rows = [s for s in full if s.get("draft") is not None]
