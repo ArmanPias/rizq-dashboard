@@ -1,4 +1,8 @@
-"""ClickUp adapter (read-only). Source of truth: Team Space > Rizq Creation folder only.
+"""ClickUp adapter: RETIRED on Dec 8, 2026 (Arman). The dashboard reads Google Sheets and makes NO ClickUp
+API calls. Every network function below now refuses. Only the pure helpers (stage/field mapping) remain,
+used by tests and the sheets stage mapping.
+
+Previous description: ClickUp adapter (read-only). Source of truth: Team Space > Rizq Creation folder only.
 
 Lists (Crew Manager, Dec 6 2026):
   Creators 901423439770, Brands 901423439771, Deals 901423439772, Activity Log 901423439773
@@ -16,7 +20,8 @@ from ..util import emails_in
 from ..config import ROOT, CACHE_DIR
 from ..stages import normalize_stage, is_closed_status
 
-NAME = "ClickUp"
+NAME = "ClickUp (retired)"
+RETIRED = True
 API = "https://api.clickup.com/api/v2"
 ENV_KEY = "CLICKUP_API_TOKEN"
 CACHE_FILE = CACHE_DIR / "clickup-cache.json"
@@ -273,6 +278,7 @@ def set_token(token):
         raise ValueError("That doesn't look like a ClickUp token")
     if not token.startswith("pk_"):
         raise ValueError("ClickUp personal tokens start with pk_. Get one from ClickUp > Settings > Apps.")
+    raise RuntimeError("ClickUp is retired: the dashboard reads Google Sheets.")
     r = requests.get(f"{API}/user", headers={"Authorization": token}, timeout=20)
     if r.status_code >= 400:
         raise ValueError("ClickUp rejected that token. Check you copied the whole personal API token.")
@@ -283,6 +289,7 @@ def set_token(token):
 
 
 def _get(path, token=None, params=None, timeout=30):
+    raise RuntimeError("ClickUp is retired: the dashboard reads Google Sheets.")
     """GET with a few retries on 429. Never logs the Authorization header."""
     last = None
     for attempt in range(5):
@@ -305,6 +312,7 @@ def _get(path, token=None, params=None, timeout=30):
 
 
 def test(cfg=None):
+    raise RuntimeError("ClickUp is retired.")
     r = _get("/user")
     return (r.get("user") or {}).get("username")
 
@@ -355,6 +363,7 @@ def _save_cache(payload):
 
 
 def status(cfg):
+    return {"state": "retired", "detail": "ClickUp is retired. The dashboard reads Google Sheets."}
     s = cfg["sources"]["clickup"]
     if not s.get("enabled"):
         return {"state": "off", "detail": "Off", "token_set": token_set()}
@@ -388,6 +397,7 @@ def status(cfg):
 
 
 def fetch(cfg):
+    raise RuntimeError("ClickUp is retired.")
     """Pull only the four Rizq Creation lists. Empty lists are a successful zero, not an error."""
     smap = {k.lower(): v for k, v in (cfg.get("clickup_status_map") or {}).items()}
     used, _, _ = resolve_lists(cfg)

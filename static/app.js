@@ -94,12 +94,13 @@ function renderHeader() {
   const meta = r.meta || {};
   const src = (meta.sources || {});
   const chips = [];
-  const cu = src.clickup === "connected" || (st.sources && st.sources.clickup && st.sources.clickup.state === "connected");
-  chips.push(chip("ClickUp", cu ? "on" : (src.clickup === "error" ? "warn" : "idle"), cu ? "Rizq Creation" : (src.clickup === "error" ? "Unreachable" : "Off")));
+  const sheetChip = (name, state, label) => chips.push(chip(state === "connected" ? name : `${name} · ${state === "snapshot" ? "snapshot" : (state === "error" ? "problem" : "not connected")}`,
+    state === "connected" ? "on" : (state === "snapshot" ? "snap" : (state === "error" ? "warn" : "idle")), state === "connected" ? label : name));
+  sheetChip("Creators sheet", src.creators_sheet, "Live");
+  sheetChip("Brands sheet", src.brands_sheet, "Live");
   const inboxOn = src.inbox === "connected";
-  chips.push(chip("Inbox & Ops", inboxOn ? "on" : "idle", inboxOn ? "Mail connected" : "Not connected"));
-  const backup = src.backup === "in_use";
-  chips.push(chip("Backup", backup ? "warn" : "idle", backup ? "In use" : "Standby"));
+  if (inboxOn) chips.push(chip("Inbox & Ops", "on", "Mail connected"));
+  if (src.backup === "in_use") chips.push(chip("Backup", "warn", "In use"));
   $("#sourceChips").innerHTML = chips.join("");
   const boxes = r.mailboxes || [];
   $("#mbBtn").textContent = "Mailboxes: " + (S.selected.length ? S.selected.length + " selected" : "All");
@@ -120,22 +121,29 @@ function kpisBounceWarn(r) { return !!(r.kpis && r.kpis.bounce_available && r.kp
 function renderBanners() {
   const r = S.report, m = r.meta || {};
   const bits = [];
-  if (r.sample_mode) bits.push(`<div class="banner fresh">Sample mode is on. Fake test data only — turn it off in Settings to see the live pipeline.</div>`);
-  if (m.starting_fresh) bits.push(`<div class="banner fresh">Starting fresh. Add creators in ClickUp &gt; Rizq Creation &gt; Creators (and brands, deals, or activity as you go). This view will stay at zero until those lists have tasks — the old workbook is not shown.</div>`);
+  if (r.sample_mode) bits.push(`<div class="banner fresh">Sample mode is on. Fake test data only — turn it off in Settings to see the live data.</div>`);
+  if (m.not_connected_label) bits.push(`<div class="banner backup">${esc(m.not_connected_label)} <a class="link" href="#" id="bnSettings">Open Settings</a></div>`);
+  if (m.snapshot_label) bits.push(`<div class="banner backup">${esc(m.snapshot_label)}</div>`);
+  Object.entries(m.sheet_errors || {}).forEach(([k, v]) => { if (k !== "key") bits.push(`<div class="banner warn">${esc(k === "creators" ? "Creators sheet" : k === "brands" ? "Brands sheet" : k)}: ${esc(v)}</div>`); });
+  if (m.starting_fresh) bits.push(`<div class="banner fresh">Starting fresh. Add creators in the Creator Tracker sheet. This view stays at zero until the sheet has rows.</div>`);
   if (m.backup_label) bits.push(`<div class="banner backup">${esc(m.backup_label)}</div>`);
-  if (m.closed_count) bits.push(`<div class="banner warn">Closed should be empty, but ${m.closed_count} task${m.closed_count === 1 ? " is" : "s are"} in Closed (counted as Lost). Ask Crew Manager to clear them.</div>`);
+  if (m.closed_count && m.mode !== "sheets") bits.push(`<div class="banner warn">${m.closed_count} task${m.closed_count === 1 ? " is" : "s are"} in Closed (counted as Lost).</div>`);
   if (r.insights && r.insights.spam_warning) bits.push(`<div class="banner warn">Spam warning: 500+ emails sent with 5 or fewer replies.</div>`);
   if (kpisBounceWarn(r)) bits.push(`<div class="banner warn">Bounce rate is ${pct(r.kpis.bounce_rate)} — keep it under ${pct(r.kpis.bounce_rate_max || 0.03)}.</div>`);
   const cap = r.send_capacity || {};
   if (cap.warmup_banner) bits.push(`<div class="banner warmup">${esc(cap.warmup_banner)}</div>`);
   if (cap.warning) bits.push(`<div class="banner warn">Send capacity: ${cap.needed} needed today, ${cap.capacity == null ? "–" : cap.capacity} available — ${esc(cap.warning)}.</div>`);
   $("#banners").innerHTML = bits.join("");
+  const bs = $("#bnSettings"); if (bs) bs.onclick = (e) => { e.preventDefault(); openSettings(true); };
 }
 
 function renderKpis() {
   const r = S.report, k = r.kpis, bm = ((r.insights || {}).reply_rates || {}).creator || {};
   const stages = (k.contacts_by_stage || {});
-  const stageHtml = STAGES.map((s) => `<span>${esc(s)} <b>${stages[s] || 0}</b></span>`).join("");
+  const sheetsMode = (r.meta || {}).mode === "sheets";
+  const stSrc = sheetsMode ? (k.creators_by_status || {}) : stages;
+  const stOrder = sheetsMode ? ((r.meta || {}).status_order || STAGES) : STAGES;
+  const stageHtml = stOrder.map((s) => `<span>${esc(s)} <b>${stSrc[s] || 0}</b></span>`).join("");
   const sent = k.sent_today || 0, sendTarget = k.daily_target || 50;
   const found = k.found_today || 0, findTarget = k.find_target || 50;
   const rate = k.reply_rate, lo = (bm.benchmark && bm.benchmark.low) || 0.03, hi = (bm.benchmark && bm.benchmark.high) || 0.05;
@@ -154,13 +162,15 @@ function renderKpis() {
     readyCard = `<div class="kpi accent"><div class="l">Ready for outreach</div><div class="v">${k.ready_for_outreach || 0}</div><div class="s">Has a personalization line and a verified email</div></div>`;
   }
   $("#kpis").innerHTML =
-    `<div class="kpi accent"><div class="l">Contacts by stage</div><div class="v">${k.contacts || 0}</div><div class="s">${k.creators || 0} creators · ${k.brands || 0} brands</div><div class="stagepills">${stageHtml}</div></div>` +
+    `<div class="kpi accent"><div class="l">${sheetsMode ? "Creators by status" : "Contacts by stage"}</div><div class="v">${sheetsMode ? (k.creators || 0) : (k.contacts || 0)}</div><div class="s">${k.creators || 0} creators · ${k.brands || 0} brands${k.brand_contacts ? ` · ${k.brand_contacts} brand contacts` : ""}</div><div class="stagepills">${stageHtml}</div></div>` +
     `<div class="kpi${floorsOn ? "" : " paused"}"><div class="l">Daily input floor${floorsOn ? "" : " · paused"}</div><div class="v">${found}<span class="s"> / ${findTarget}</span></div><div class="s">${floorNote || "New contacts found today"}</div><div class="bar"><i style="width:${foundBar}%"></i></div><div class="v" style="font-size:20px;margin-top:10px">${sent}<span class="s"> / ${sendTarget}</span></div><div class="s">${floorsOn ? (`Emailed today${k.inboxes_over_cap ? ` · ${k.inboxes_over_cap} inbox${k.inboxes_over_cap === 1 ? "" : "es"} over the ${k.inbox_cap}/inbox cap` : ` · cap ${k.inbox_cap} per inbox`}`) : (floorNote || "Paused for warm-up")}</div><div class="bar"><i style="width:${sentBar}%"></i></div></div>` +
     `<div class="kpi"><div class="l">Reply rate</div><div class="v">${pct(rate)}</div><div class="s">${rateNote}</div></div>` +
     bounceCard +
     readyCard +
-    `<div class="kpi"><div class="l">Active deals · revenue</div><div class="v">${k.open_deals || 0}</div><div class="s">${money(k.revenue_paid)} paid · ${money(k.revenue_unpaid)} unpaid</div></div>` +
-    `<div class="kpi ${overdue ? "alert" : ""}"><div class="l">Overdue follow-ups</div><div class="v">${overdue}</div><div class="s">${k.followups_due_today || 0} due today · ${k.final_due || 0} final emails</div></div>`;
+    (k.deals_available === false
+      ? `<div class="kpi"><div class="l">Negotiating · Won</div><div class="v">${k.negotiating || 0}<span class="s"> / ${k.won || 0}</span></div><div class="s">Creators by Status. Deals are not in the sheets yet.</div></div>`
+      : `<div class="kpi"><div class="l">Active deals · revenue</div><div class="v">${k.open_deals || 0}</div><div class="s">${money(k.revenue_paid)} paid · ${money(k.revenue_unpaid)} unpaid</div></div>`) +
+    `<div class="kpi ${overdue && !k.paused_warmup ? "alert" : ""}"><div class="l">Overdue follow-ups</div><div class="v">${overdue}</div><div class="s">${k.followups_due_today || 0} due today · ${k.final_due || 0} final emails</div></div>`;
 }
 
 
@@ -227,14 +237,18 @@ function sectionQueue(r) {
     { h: "Contact", f: nameCell },
     { h: "Step", k: "next_step" },
     { h: "Due", f: (x) => `${fmtDate(x.next_due)} ${x.due_status === "overdue" ? '<span class="pill red">overdue</span>' : x.due_status === "today" ? '<span class="pill o">today</span>' : ""}` },
-    { h: "Last contact", f: (x) => fmtDate(x.last_contact) },
+    { h: "Inbox", f: (x) => esc(x.inbox || x.owner_mailbox || "–") },
   ];
-  const has = (a.replies_waiting.length + a.followups_due.length + a.final_due.length) > 0;
+  const repliedCols = [{ h: "Contact", f: nameCell }, { h: "Inbox", f: (x) => esc(x.inbox || "–") }, { h: "Priority", k: "priority" }];
+  const needs = a.replied_needs_response || [];
+  const has = (a.replies_waiting.length + a.followups_due.length + a.final_due.length + needs.length) > 0;
+  const kinds = (x) => `${pill(x.type || "")}`;
   return `<section class="section" id="queue"><h2>Today’s queue</h2>` +
     (has ? `<div class="grid3">` +
-      card("Replies waiting", a.replies_waiting.length, "Oldest first. Red means past the 24-hour reply deadline.",
-        table(replyCols, a.replies_waiting, { empty: "No unreplied messages.", rowClass: (x) => x.sla_breached ? "q-sla" : "" }), a.replies_waiting.some((x) => x.sla_breached) ? "r" : "") +
-      card("Follow-ups due", a.followups_due.length, "Due today or overdue.", table(fuCols, a.followups_due, { empty: "No follow-ups due." }), a.followups_due.length ? "o" : "") +
+      (needs.length ? card("Replied: needs a response", needs.length, "Status is Replied in the sheet. Newest first is not tracked; answer these first.", table(repliedCols, needs), "r") : "") +
+      (a.replies_waiting.length ? card("Replies waiting", a.replies_waiting.length, "Oldest first. Red means past the 24-hour reply deadline.",
+        table(replyCols, a.replies_waiting, { empty: "No unreplied messages.", rowClass: (x) => x.sla_breached ? "q-sla" : "" }), a.replies_waiting.some((x) => x.sla_breached) ? "r" : "") : "") +
+      card("Follow-ups due", a.followups_due.length, "Due today or overdue, from Next Follow-up Date and the sheet's Follow-up flag.", table(fuCols, a.followups_due, { empty: "No follow-ups due." }), a.followups_due.length ? "o" : "") +
       card("Final emails due", a.final_due.length, "Last touch in the cadence.", table(fuCols, a.final_due, { empty: "No final emails due." })) +
       `</div>` : empty(e.queue || "Nothing in today's queue.")) +
     `</section>`;
@@ -251,16 +265,31 @@ function funnelHtml(fun, emptyNote) {
   }).join("") + (fun && fun.lost ? `<div class="lost">${fun.lost} lost (not in the Won conversion)</div>` : "") + `</div>`;
 }
 
+function statusChips(counts, order) {
+  if (!counts) return "";
+  return `<div class="stagepills" style="margin:10px 0 4px">` + (order || Object.keys(counts)).map((k) => `<span>${esc(k)} <b>${counts[k] || 0}</b></span>`).join("") + `</div>`;
+}
+
 function sectionPipeline(r) {
   const f = (r.insights && r.insights.funnel) || {};
   const p = r.pipeline;
-  const e = (r.meta && r.meta.empty) || {};
+  const m = r.meta || {};
+  const e = m.empty || {};
+  const sheetsMode = m.mode === "sheets";
   const order = STAGES;
   const cols = (groups, fmt) => `<div class="stagecols">${order.map((s) => { const it = (groups && groups[s]) || []; return `<div class="stagecol"><h4><span class="lab">${s}</span><span class="n">${it.length}</span></h4>${it.slice(0, 8).map((x) => `<div class="it">${fmt(x)}</div>`).join("")}${it.length > 8 ? `<div class="more">+${it.length - 8} more</div>` : (it.length ? "" : `<div class="more">—</div>`)}</div>`; }).join("")}</div>`;
-  return `<section class="section" id="pipeline"><h2>Pipeline funnel</h2>
+  const creatorsTotal = p.creators_by_stage ? Object.values(p.creators_by_stage).reduce((a, b) => a + b, 0) : 0;
+  const brandTracked = !sheetsMode || !!p.brand_status_counts;
+  const brandsTotal = p.brands_by_stage ? Object.values(p.brands_by_stage).reduce((a, b) => a + b, 0) : 0;
+  const brandCard = brandTracked
+    ? card("Brands", brandsTotal, sheetsMode ? "Brand contacts by Status, from the Brand Contacts sheet." : "Same stages as creators. Won replaces the old Deal stage.",
+        funnelHtml(f.brand, e.brands) + (sheetsMode ? statusChips(p.brand_status_counts, m.status_order) : "") +
+        (p.brand_pipeline && Object.values(p.brands_by_stage).some(Boolean) ? `<div style="margin-top:16px">${cols(p.brand_pipeline, (x) => `<b>${esc(x.name)}</b><div class="muted">${esc(x.category || "")}${x.contacts ? " · " + x.contacts + " contact(s)" : ""}</div>`)}</div>` : ""))
+    : card("Brands", null, "Pipeline by Status needs outreach tracking on the Brand Contacts sheet.", empty(e.brands || "Brand outreach tracking is not in the Brand Contacts sheet yet. See the Brands &amp; contacts section below for counts by Priority and Truth status."));
+  return `<section class="section" id="pipeline"><h2>Pipeline by status</h2>
     <div class="grid2">
-      ${card("Creators", p.creators_by_stage ? Object.values(p.creators_by_stage).reduce((a, b) => a + b, 0) : 0, "Conversion is the share of the previous step that reached this one.", funnelHtml(f.creator, e.creators) + (p.creator_roster && Object.values(p.creators_by_stage).some(Boolean) ? `<div style="margin-top:16px">${cols(p.creator_roster, (x) => `<b>${esc(x.name)}</b><div class="muted">${esc(x.sub || "")}</div>`)}</div>` : ""))}
-      ${card("Brands", p.brands_by_stage ? Object.values(p.brands_by_stage).reduce((a, b) => a + b, 0) : 0, "Same stages as creators. Won replaces the old Deal stage.", funnelHtml(f.brand, e.brands) + (p.brand_pipeline && Object.values(p.brands_by_stage).some(Boolean) ? `<div style="margin-top:16px">${cols(p.brand_pipeline, (x) => `<b>${esc(x.name)}</b><div class="muted">${esc(x.category || "")}${x.contacts ? " · " + x.contacts + " contact(s)" : ""}</div>`)}</div>` : ""))}
+      ${card("Creators", creatorsTotal, "Conversion is the share of the previous step that reached this one.", funnelHtml(f.creator, e.creators) + (sheetsMode ? statusChips(p.creator_status_counts, m.status_order) : "") + (p.creator_roster && Object.values(p.creators_by_stage).some(Boolean) ? `<div style="margin-top:16px">${cols(p.creator_roster, (x) => `<b>${esc(x.name)}</b><div class="muted">${esc(x.sub || "")}</div>`)}</div>` : ""))}
+      ${brandCard}
     </div>
     ${sectionTrade(r)}
   </section>`;
@@ -273,7 +302,76 @@ function sectionTrade(r) {
     table([{ h: "Trade", k: "trade" }, { h: "Creators", k: "creators", num: true }, { h: "Brands", k: "brands", num: true }], rows));
 }
 
+function barRows(obj, order, total) {
+  const keys = order || Object.keys(obj);
+  const max = Math.max(1, ...keys.map((k) => obj[k] || 0));
+  return `<div class="funnel">` + keys.map((k) => `<div class="row"><div class="lab">${esc(k)}</div><div class="track"><div class="barf" style="width:${Math.max(2, Math.round(((obj[k] || 0) / max) * 100))}%">${obj[k] || 0}</div></div><div class="pct">${total ? pct((obj[k] || 0) / total) : ""}</div></div>`).join("") + `</div>`;
+}
+
+function sectionBrands(r) {
+  const b = r.brand_book;
+  if (!b) return "";
+  if (!b.available) return `<section class="section" id="brands"><h2>Brands &amp; contacts</h2>${card("Brand Contacts sheet", null, "", empty("The Brands sheet has not been read yet."))}</section>`;
+  const t = b.totals;
+  const trOrder = ["Cross-checked", "Single source", "Conflict", "Stale", "Left company", "Untagged"];
+  const trKeys = trOrder.filter((k) => (b.contacts_by_truth || {})[k] != null).concat(Object.keys(b.contacts_by_truth || {}).filter((k) => !trOrder.includes(k)));
+  const p1Cols = [
+    { h: "Brand", f: (x) => `<b>${esc(x.brand)}</b>` },
+    { h: "Contact", f: (x) => `${esc(x.name)}<div class="muted small">${esc(x.title || "")}</div>` },
+    { h: "Truth", f: (x) => x.truth ? `<span class="pill ${["Conflict", "Stale", "Left company"].includes(x.truth) ? "o" : ""}">${esc(x.truth)}</span>` : "–" },
+    { h: "Email / route", f: (x) => esc(x.email || x.route || "–") },
+  ];
+  const tr = b.tracking || {};
+  return `<section class="section" id="brands"><h2>Brands &amp; contacts</h2>
+    <div class="grid3" style="margin-bottom:12px">
+      <div class="kpi accent"><div class="l">Brands</div><div class="v">${t.brands}</div><div class="s">${t.brands_with_p1} with a P1 contact</div></div>
+      <div class="kpi"><div class="l">Contacts</div><div class="v">${t.contacts}</div><div class="s">${(b.contacts_by_priority || {}).P1 || 0} P1 · ${(b.contacts_by_priority || {}).P2 || 0} P2 · ${(b.contacts_by_priority || {}).P3 || 0} P3 · ${(b.contacts_by_priority || {}).Untagged || 0} untagged</div></div>
+      <div class="kpi"><div class="l">Brand outreach tracking</div><div class="v" style="font-size:18px">${tr.present ? "On" : "Not yet"}</div><div class="s">${tr.present ? `Read from the ${esc(tr.tab || "")} tab${tr.log ? " + Outreach Log" : ""}` : "Status, Outreach Inbox, Touch # and an Outreach Log are picked up by header name when they appear."}</div></div>
+    </div>
+    <div class="grid2">
+      ${card("Contacts by Priority", t.contacts, "", barRows(b.contacts_by_priority || {}, ["P1", "P2", "P3", "Avoid", "Untagged"], t.contacts))}
+      ${card("Contacts by Truth status", t.contacts, "Yellow statuses need checking before outreach.", barRows(b.contacts_by_truth || {}, trKeys, t.contacts))}
+    </div>
+    <div style="height:12px"></div>
+    <div class="grid2">
+      ${card("Brands by Priority (best contact)", t.brands, "", barRows(b.brands_by_priority || {}, ["P1", "P2", "P3", "Avoid", "Untagged"], t.brands))}
+      ${card("Brands by category group", t.brands, "", barRows(b.brands_by_group || {}, null, t.brands))}
+    </div>
+    <div style="height:12px"></div>
+    ${card("P1 contacts", (b.p1 || []).length, "Influencer / creator partnerships contacts: the best people to pitch. Conflict and stale rows sort last.", `<div style="max-height:420px;overflow:auto">${table(p1Cols, b.p1 || [], { empty: "No P1 contacts." })}</div>`)}
+  </section>`;
+}
+
+function sectionHygiene(r) {
+  const h = r.hygiene;
+  if (!h) return "";
+  const rows = (list) => (list || []).map((x) => `<tr><td>${esc(x.check)}</td><td class="num">${x.count}</td><td><span class="pill ${x.status === "OK" ? "green" : (x.status === "Info" ? "" : "o")}">${esc(x.status)}</span></td></tr>`).join("");
+  const tbl = (list) => `<div style="overflow:auto"><table><thead><tr><th>Check</th><th class="num">Count</th><th>Status</th></tr></thead><tbody>${rows(list)}</tbody></table></div>`;
+  return `<section class="section" id="hygiene"><h2>Data hygiene</h2><div class="grid2">
+    ${card("Creators", null, "Checked on the Creator Tracker. Check means someone should look at it; nothing here is an alarm.", tbl(h.creators))}
+    ${card("Brand contacts", null, "Checked on the Brand Contacts sheet.", tbl(h.brands))}
+  </div></section>`;
+}
+
+function sectionInboxes(r) {
+  const rows = r.inbox_today || [];
+  const cols = [
+    { h: "Inbox", f: (x) => `<b>${esc(x.inbox)}</b>` },
+    { h: "Sent today", num: true, f: (x) => `${x.sent_today}<span class="muted"> / ${x.cap}</span>` },
+    { h: "Remaining", num: true, f: (x) => x.warming ? "–" : String(x.remaining) },
+    { h: "Follow-ups due", num: true, f: (x) => String(x.followups_due) },
+    { h: "New sends available", num: true, f: (x) => x.warming ? "–" : String(x.new_sends_available) },
+    { h: "State", f: (x) => x.warming ? `<span class="pill">Warm-up until ${fmtDate(x.warming_until)}</span>` : (x.over_cap ? '<span class="pill red">over cap</span>' : '<span class="pill green">Ready</span>') },
+  ];
+  const sh = r.sheets || {};
+  return `<section class="section" id="leaderboard"><h2>Sends today per inbox</h2>` +
+    card("Inboxes", rows.length, "Counted from the Creator and Brand Outreach Logs combined, against each inbox's daily cap. Follow-ups are counted first.",
+      rows.length ? table(cols, rows) + `<div class="small muted" style="margin-top:8px">${sh.log_rows_today || 0} send${sh.log_rows_today === 1 ? "" : "s"} logged today · ${sh.log_rows || 0} in the logs</div>` : empty("No outreach inboxes are set yet. They come from the Settings tab of the Creator Tracker.")) +
+    `</section>`;
+}
+
 function sectionDeals(r) {
+  if (r.meta && r.meta.deals_available === false) return "";
   const p = r.pipeline, e = (r.meta && r.meta.empty) || {};
   const items = p.deals || [];
   const body = !items.length ? empty(e.deals || "No deals yet.") :
@@ -307,6 +405,7 @@ function sectionCalendar(r) {
 }
 
 function sectionLeaderboard(r) {
+  if (r.meta && r.meta.mode === "sheets") return sectionInboxes(r);
   const lb = r.leaderboards, rows = lb.rows || [];
   const cols = [
     { h: "Mailbox", f: (x) => `<b>${esc(x.mailbox)}</b>` },
@@ -342,107 +441,98 @@ function render() {
   renderKpis();
   renderHandoffs();
   const r = S.report;
-  $("#main").innerHTML = sectionQueue(r) + sectionPipeline(r) + sectionDeals(r) + sectionCalendar(r) + sectionLeaderboard(r) + sectionActivity(r);
+  $("#main").innerHTML = sectionQueue(r) + sectionPipeline(r) + sectionBrands(r) + sectionHygiene(r) + sectionDeals(r) + sectionCalendar(r) + sectionLeaderboard(r) + sectionActivity(r);
+  document.querySelectorAll("#jump a").forEach((a) => { const id = a.getAttribute("href").slice(1); if (id !== "handoffs") a.style.display = document.getElementById(id) ? "" : "none"; });
   markJump();
 }
 
 async function bindSettings() {
   const [st, cfg] = await Promise.all([api("/api/status"), api("/api/config")]);
   S.status = st; S.cfg = cfg;
-  const s = st.sources, c = cfg.cadence, src = cfg.sources;
-  const conn = (key, extra = "") => { const x = s[key]; return `<div class="conn"><span class="dot ${esc(x.state)}"></span><div class="body"><div class="t">${esc(x.name)} <span class="pill">${esc((x.state || "").replace("_", " "))}</span></div><div class="d">${esc(x.detail)}${x.last_pull ? ` · last pull ${x.last_pull.ok ? "OK" : "failed: " + esc(x.last_pull.error)}` : ""}</div>${extra}</div></div>`; };
-  const gm = s.gmail.mailboxes || [];
-  const gmailExtra = `<div class="row-actions">${gm.map((m) => `<span class="pill">${esc(m)} <a class="link" href="#" data-rm="${esc(m)}">remove</a></span>`).join(" ")}</div>
-    <div class="row-actions"><button class="primary small" id="gmAdd">+ Add mailbox</button><label class="small">Upload credentials.json <input type="file" id="upCreds" accept=".json"></label></div><div id="gmAuth" class="small"></div>`;
-  const cuLists = (src.clickup.lists || []).map((l) => `${l.id}:${l.type}`).join(", ");
-  const cu = s.clickup || {};
-  const cuUsed = (cu.lists || []).map((l) => `${esc(l.folder ? l.folder + "/" : "")}${esc(l.name || l.id)} (${esc(l.type)}${l.task_count != null ? ", " + l.task_count : ""})`).join(", ");
-  const cuExtra = `<div class="form" style="margin-top:8px">
-        <label>ClickUp API token (saved only in this app's .env on this computer; never shown again)</label>
-        <input type="password" id="cuToken" autocomplete="off" placeholder="${cu.token_set ? "Token saved — paste a new one to replace it" : "pk_…"}">
+  const c = cfg.cadence, sh = (st.sources || {}).sheets || {};
+  const sc = (cfg.sources || {}).sheets || {};
+  const ids = sc.ids || {};
+  const stateCls = sh.state === "connected" ? "on" : (sh.state === "not_connected" || sh.state === "off" ? "idle" : "warn");
+  const sheetBlock = `<div class="conn"><span class="dot ${esc(sh.state || "")}"></span><div class="body"><div class="t">Google Sheets <span class="pill">${esc((sh.state || "").replace("_", " "))}</span></div>
+      <div class="d">${esc(sh.detail || "")}</div>
+      ${sh.service_account ? `<div class="small" style="margin-top:6px">Service account: <b>${esc(sh.service_account)}</b>. Share both sheets with this email as <b>Viewer</b>.</div>` : `<div class="small muted" style="margin-top:6px">After the key is saved, its email appears here. Share both sheets with it as Viewer.</div>`}
+      <div class="form" style="margin-top:8px">
+        <label>Service account key file path (the key stays on this computer, never committed; ~ works)</label>
+        <input type="text" id="shKeyPath" value="${esc(sc.key_path || "credentials/service-account.json")}">
+        <label>Or paste the key JSON here (saved to credentials/service-account.json, never shown again)</label>
+        <textarea id="shKeyPaste" rows="3" placeholder="{ &quot;type&quot;: &quot;service_account&quot;, … }" autocomplete="off"></textarea>
+        <label>Or upload the key file <input type="file" id="shKeyFile" accept=".json"></label>
+        <label>Creator Tracker sheet id</label><input type="text" id="shIdCreators" value="${esc(ids.creators || "")}">
+        <label>Brand Contacts sheet id</label><input type="text" id="shIdBrands" value="${esc(ids.brands || "")}">
+        <label>Live read at most every (minutes)</label><input type="number" id="shMin" min="1" value="${sc.min_refresh_minutes || 5}">
       </div>
-      <div class="row-actions"><button class="primary small" id="cuSave">Save token</button><button class="small" id="cuTest">Test ClickUp token</button><span id="cuRes" class="small"></span></div>
-      ${cuUsed ? `<div class="small">Using Rizq Creation: ${cuUsed}</div>` : `<div class="small muted">Source of truth: Team Space &gt; Rizq Creation (Creators, Brands, Deals, Activity Log). Older lists are not used.</div>`}`;
-  $("#settings").innerHTML = (st.sample_mode ? `<div class="warn">Sample mode is ON. The dashboard shows fake test data. Turn it off below to see the live pipeline.</div>` : "") +
-    card("Connections", null, "Press Sync now after changing anything. The workbook is only used if ClickUp cannot be reached.",
-      conn("clickup", cuExtra) + conn("crm_xlsx", `<div class="row-actions"><label class="small">Upload a backup workbook (.xlsx) <input type="file" id="upCrm" accept=".xlsx"></label></div>`) +
-      conn("gmail", gmailExtra) + conn("gsheet") + conn("csv_import", `<div class="row-actions"><label class="small">Upload mail CSV <input type="file" id="upCsv" accept=".csv"></label></div>`)) +
-    card("Follow-up cadence", null, "Gaps are a per-step list in config (Course preset fills them). Total touches = 1 + follow-ups. Saved to config.json.",
+      <div class="row-actions"><button class="primary small" id="shSave">Save</button><button class="small" id="shTest">Test connection</button><span id="shRes" class="small"></span></div></div></div>`;
+  $("#settings").innerHTML = (st.sample_mode ? `<div class="warn">Sample mode is ON. The dashboard shows fake test data. Turn it off below to see the live data.</div>` : "") +
+    card("Connections", null, "Read-only. The dashboard reads the two Google Sheets and nothing else. ClickUp is retired.", sheetBlock) +
+    card("Follow-up cadence", null, "Touch # and Next Follow-up Date come from the sheet's own formulas and are never recomputed. This cadence is the default for labels and non-sheet data. Saved to config.json.",
       `<div class="form">
-        <label>Follow-ups after first email (undecided: 1, or 2–3)</label><input type="number" id="cFu" min="0" max="10" value="${c.followups}">
-        <label>Fallback gap between touches (days)</label><input type="number" id="cGap" min="1" max="30" value="${c.gap_days}">
+        <label>Follow-ups after first email (at most 4 touches in total: 3 follow-ups)</label><input type="number" id="cFu" min="0" max="10" value="${c.followups}">
+        <label>Fallback gap between touches (business days)</label><input type="number" id="cGap" min="1" max="30" value="${c.gap_days}">
         <label>Skip weekends</label><input type="checkbox" id="cWe" ${c.skip_weekends ? "checked" : ""}>
         <label>Reply SLA (hours)</label><input type="number" id="cSla" min="1" max="240" value="${c.reply_sla_hours}">
       </div>
-      <p class="hint">Course (4 touches): Touch 1 (Prospect→Contacted); creator FU1 after 1 business day, brand FU1 after 24h; FU2 = 2 business days after FU1 (prefer Tue/Thu, never weekend); Touch 4 (last) = 2 business days after FU2. No reply after Touch 4 → Lost “no reply”. Any reply stops the sequence → Replied. Replies older than 24h are flagged red.</p>
-      <div class="row-actions"><button class="primary" id="saveCad">Save cadence</button><button id="preRizq">Rizq brief preset (1 follow-up, 3 days)</button><button id="preCourse">Course (4 touches)</button><button id="preSpark">Sparkstate preset</button></div>`) +
+      <p class="hint">Default (Creator Tracker): follow-ups 3, 4, 5 and 7 business days apart, at most 4 touches. Replies and Do-Not-Contact stop the sequence.</p>
+      <div class="row-actions"><button class="primary" id="saveCad">Save cadence</button><button id="preTracker">Creator Tracker (3/4/5/7 days, 4 touches)</button><button id="preCourse">Course (4 touches)</button><button id="preRizq">Rizq brief</button><button id="preSpark">Sparkstate</button></div>`) +
     card("General", null, "",
       `<div class="form">
         <label>Daily floor — new contacts found</label><input type="number" id="gFind" min="0" value="${cfg.daily_find_target || 50}">
         <label>Daily floor — emails sent</label><input type="number" id="gTarget" min="1" value="${cfg.daily_send_target}">
-        <label>Per-inbox send cap (per day)</label><input type="number" id="gCap" min="1" value="${cfg.per_inbox_send_cap || 35}">
-        <label>Outreach inboxes (one per line, or comma-separated). Capacity = ready inboxes × cap. Leave blank to use connected mailboxes.</label>
+        <label>Per-inbox send cap (per day). The Settings tab of the Creator Tracker overrides this per inbox.</label><input type="number" id="gCap" min="1" value="${cfg.per_inbox_send_cap || 35}">
+        <label>Outreach inboxes (one per line). The sheet's INBOXES table overrides this when connected.</label>
         <textarea id="gInboxes" rows="3">${esc((cfg.outreach_inboxes || []).map((x) => typeof x === "string" ? x : (x.email || "")).join("\n"))}</textarea>
         <label>Inbox warm-up (one per line: email, YYYY-MM-DD). A warming inbox is excluded from send capacity until that date.</label>
         <textarea id="gWarm" rows="3">${esc((cfg.inbox_states || []).map((x) => typeof x === "string" ? x : ((x.email || "") + (x.warming_until ? ", " + x.warming_until : ""))).join("\n"))}</textarea>
         <label>Bounce-rate ceiling (percent)</label><input type="number" id="gBounce" min="0" max="100" step="0.1" value="${((cfg.bounce_rate_max || 0.03) * 100)}">
-        <label>Auto-refresh (minutes, 0 = off)</label><input type="number" id="gAuto" min="0" value="${cfg.auto_refresh_minutes}">
+        <label>Auto-refresh (minutes, 0 = off; live reads are limited to the interval above)</label><input type="number" id="gAuto" min="0" value="${cfg.auto_refresh_minutes}">
         <label>Timezone</label><input type="text" id="gTz" value="${esc(cfg.timezone)}">
-        <label>CRM workbook path (backup only)</label><input type="text" id="gCrm" value="${esc(src.crm_xlsx.path)}">
-        <label>Gmail lookback (days)</label><input type="number" id="gLook" min="7" value="${src.gmail.lookback_days}">
-        <label>CSV import enabled</label><input type="checkbox" id="gCsv" ${src.csv_import.enabled ? "checked" : ""}>
-        <label>ClickUp enabled</label><input type="checkbox" id="cuOn" ${src.clickup.enabled ? "checked" : ""}>
-        <label>ClickUp lists (leave as the Rizq Creation IDs unless Crew Manager changes them)</label><input type="text" id="cuLists" value="${esc(cuLists)}">
-        <label>Google Sheet CRM enabled</label><input type="checkbox" id="gsOn" ${src.gsheet.enabled ? "checked" : ""}>
-        <label>Google Sheet mode</label><select id="gsMode"><option value="export_url" ${src.gsheet.mode === "export_url" ? "selected" : ""}>Export / publish URL</option><option value="service_account" ${src.gsheet.mode === "service_account" ? "selected" : ""}>Service account JSON</option></select>
-        <label>Sheet export URL</label><input type="text" id="gsUrl" value="${esc(src.gsheet.export_url)}">
-        <label>Sheet ID (service account)</label><input type="text" id="gsId" value="${esc(src.gsheet.sheet_id)}">
-        <label>Service account JSON path</label><input type="text" id="gsSa" value="${esc(src.gsheet.service_account_json)}">
         <label>Sample data mode</label><input type="checkbox" id="gSample" ${cfg.sample_mode ? "checked" : ""}>
       </div><div class="row-actions"><button class="primary" id="saveGen">Save settings</button></div>`);
 
   const num = (id) => Number($(id).value);
   const saveCfg = async (patch, msg) => { S.cfg = await api("/api/config", { method: "POST", body: JSON.stringify(patch) }); setupAuto(); toast(msg || "Saved"); };
   $("#saveCad").onclick = async () => { await saveCfg({ cadence: { ...(c || {}), followups: num("#cFu"), gap_days: num("#cGap"), skip_weekends: $("#cWe").checked, reply_sla_hours: num("#cSla") } }, "Cadence saved"); await loadReport(); };
-  $("#preRizq").onclick = async () => { await api("/api/cadence/preset/rizq", { method: "POST" }); toast("Rizq brief cadence applied"); await loadReport(); };
-  $("#preCourse").onclick = async () => { await api("/api/cadence/preset/course", { method: "POST" }); toast("Course (4 touches) cadence applied"); await loadReport(); };
-  $("#preSpark").onclick = async () => { await api("/api/cadence/preset/sparkstate", { method: "POST" }); toast("Sparkstate cadence applied"); await loadReport(); };
+  const preset = (id, name, label) => { $(id).onclick = async () => { await api("/api/cadence/preset/" + name, { method: "POST" }); toast(label + " cadence applied"); await loadReport(); }; };
+  preset("#preTracker", "tracker", "Creator Tracker"); preset("#preCourse", "course", "Course (4 touches)"); preset("#preRizq", "rizq", "Rizq brief"); preset("#preSpark", "sparkstate", "Sparkstate");
   $("#saveGen").onclick = async () => {
-    const lists = $("#cuLists").value.split(",").map((x) => x.trim()).filter(Boolean).map((x) => { const [id, type] = x.split(":"); return { id: id.trim(), type: (type || "creator").trim() }; });
-    const sampleChanged = $("#gSample").checked !== !!S.cfg.sample_mode;
     const outreach_inboxes = $("#gInboxes").value.split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
     const inbox_states = $("#gWarm").value.split("\n").map((line) => line.trim()).filter(Boolean).map((line) => {
       const [email, until] = line.split(",").map((x) => x.trim());
       return until ? { email, warming_until: until } : { email };
     }).filter((x) => x.email);
-    await saveCfg({ daily_send_target: num("#gTarget"), daily_find_target: num("#gFind"), per_inbox_send_cap: num("#gCap"), bounce_rate_max: num("#gBounce") / 100, auto_refresh_minutes: num("#gAuto"), timezone: $("#gTz").value.trim(), sample_mode: $("#gSample").checked, outreach_inboxes, inbox_states,
-      sources: { crm_xlsx: { path: $("#gCrm").value.trim(), enabled: true }, gmail: { lookback_days: num("#gLook") }, csv_import: { enabled: $("#gCsv").checked },
-        clickup: { enabled: $("#cuOn").checked, auto_discover: false, lists }, gsheet: { enabled: $("#gsOn").checked, mode: $("#gsMode").value, export_url: $("#gsUrl").value.trim(), sheet_id: $("#gsId").value.trim(), service_account_json: $("#gsSa").value.trim() } } });
+    const sampleChanged = $("#gSample").checked !== !!S.cfg.sample_mode;
+    await saveCfg({ daily_send_target: num("#gTarget"), daily_find_target: num("#gFind"), per_inbox_send_cap: num("#gCap"), bounce_rate_max: num("#gBounce") / 100, auto_refresh_minutes: num("#gAuto"), timezone: $("#gTz").value.trim(), sample_mode: $("#gSample").checked, outreach_inboxes, inbox_states });
     if (sampleChanged) await getReport(); else await loadReport();
   };
-  document.querySelectorAll("[data-rm]").forEach((a) => a.onclick = async (e) => { e.preventDefault(); if (!confirm("Disconnect " + a.dataset.rm + "? (Removes its local token and cache only.)")) return; await api("/api/gmail/remove", { method: "POST", body: JSON.stringify({ email: a.dataset.rm }) }); bindSettings(); render(); });
-  $("#gmAdd").onclick = async () => {
+  $("#shSave").onclick = async () => {
+    const res = $("#shRes"); res.textContent = "Saving…";
     try {
-      const r = await api("/api/gmail/add", { method: "POST" });
-      $("#gmAuth").innerHTML = `A Google sign-in tab should open. If not, <a class="link" target="_blank" href="${esc(r.url)}">open it here</a>. Waiting…`;
-      const poll = setInterval(async () => {
-        const a = await api("/api/gmail/auth-status");
-        if (a.state === "done") { clearInterval(poll); toast("Connected " + a.email); await getReport(); bindSettings(); }
-        if (a.state === "error") { clearInterval(poll); $("#gmAuth").innerHTML = `<span class="flag">Sign-in failed: ${esc(a.error)}</span>`; }
-      }, 2000);
-    } catch (e) { $("#gmAuth").innerHTML = `<span class="flag">${esc(e.message)}</span>`; }
+      const pasted = $("#shKeyPaste").value.trim();
+      if (pasted) {
+        const r = await api("/api/sheets/key", { method: "POST", body: JSON.stringify({ json: pasted }) });
+        $("#shKeyPaste").value = "";
+        if (!r.ok) { res.textContent = "Key not saved: " + r.error; return; }
+      }
+      const f = $("#shKeyFile").files[0];
+      if (f) {
+        const fd = new FormData(); fd.append("file", f);
+        const r = await (await fetch("/api/sheets/key", { method: "POST", body: fd })).json();
+        if (!r.ok) { res.textContent = "Key not saved: " + r.error; return; }
+      }
+      await saveCfg({ sources: { sheets: { key_path: $("#shKeyPath").value.trim() || "credentials/service-account.json", min_refresh_minutes: num("#shMin") || 5, ids: { creators: $("#shIdCreators").value.trim(), brands: $("#shIdBrands").value.trim() } } } }, "Sheets settings saved");
+      await getReport(); await bindSettings();
+    } catch (e) { res.textContent = "Failed: " + e.message; }
   };
-  $("#cuSave").onclick = async () => {
-    const token = $("#cuToken").value.trim();
-    const r = await api("/api/clickup/token", { method: "POST", body: JSON.stringify({ token }) });
-    $("#cuToken").value = "";
-    $("#cuRes").textContent = r.ok ? "Saved. Signed in as " + r.user : "Failed: " + r.error;
-    if (r.ok) { toast("ClickUp token saved on this computer"); await bindSettings(); }
+  $("#shTest").onclick = async () => {
+    const res = $("#shRes"); res.textContent = "Testing…";
+    const r = await api("/api/sheets/test", { method: "POST" });
+    if (!r.ok) { res.textContent = "Not connected: " + r.error; return; }
+    res.textContent = ["creators", "brands"].map((k) => `${k}: ` + (r.sheets[k].ok ? "OK, " + r.sheets[k].tabs.length + " tabs" : r.sheets[k].error)).join(" · ");
   };
-  $("#cuTest").onclick = async () => { const r = await api("/api/clickup/test", { method: "POST" }); $("#cuRes").textContent = r.ok ? "OK, signed in as " + r.user : "Failed: " + r.error; };
-  const up = (id, kind) => { $(id).onchange = async (e) => { const f = e.target.files[0]; if (!f) return; const fd = new FormData(); fd.append("file", f);
-    const r = await fetch("/api/upload/" + kind, { method: "POST", body: fd }); const j = await r.json(); toast(r.ok ? "Saved " + j.saved : "Upload failed: " + j.detail); if (r.ok) bindSettings(); }; };
-  up("#upCrm", "crm"); up("#upCsv", "csv"); up("#upCreds", "credentials");
 }
 
 boot().catch((e) => { $("#main").innerHTML = `<div class="warn">Could not load the dashboard: ${esc(e.message)}</div>`; });

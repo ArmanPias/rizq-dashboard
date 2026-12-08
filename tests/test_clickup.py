@@ -118,7 +118,7 @@ def test_clean_slate_ignores_workbook():
     assert r["kpis"]["contacts"] == 0
     assert r["kpis"]["creators"] == 0 and r["kpis"]["open_deals"] == 0
     assert r["meta"]["source"] == "clickup" and r["meta"]["starting_fresh"] is True
-    assert "add creators in ClickUp" in r["meta"]["empty"]["creators"]
+    assert "add creators in the Creator Tracker sheet" in r["meta"]["empty"]["creators"]
     assert r["data_notes"]["workbook_ignored"] is True
     assert r["data_notes"]["creators"] == 0
     assert r["pipeline"]["deals"] == []

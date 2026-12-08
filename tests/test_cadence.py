@@ -55,7 +55,7 @@ def test_course_gaps():
 
 
 def test_presets_exist():
-    assert set(CADENCE_PRESETS) == {"rizq", "sparkstate", "course"}
+    assert set(CADENCE_PRESETS) == {"tracker", "rizq", "sparkstate", "course"}
     assert CADENCE_PRESETS["course"]["total_touches"] == 4
 
 
@@ -216,6 +216,7 @@ def test_handoffs_capacity_and_warmup():
 
 def test_warmup_leaderboard_not_red():
     cfg = config._merge(config.DEFAULTS, {
+        "outreach_inboxes": ["arman@rizqcreation.us"],
         "inbox_states": [{"email": "arman@rizqcreation.us", "warming_until": "2026-12-20"}],
         "per_inbox_send_cap": 35,
     })

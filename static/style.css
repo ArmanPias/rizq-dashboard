@@ -219,3 +219,6 @@ code{font-size:12px;background:#000;padding:1px 5px;border-radius:4px;border:1px
 .handoff.paused .tag, .handoffs-wrap.paused .handoff .tag{display:none}
 .kpi.paused .bar i{background:#444}
 .kpi.paused .v, .handoff.paused .v{color:#d0d0d0}
+
+.banner.backup a.link{margin-left:8px;color:var(--o);text-decoration:underline;cursor:pointer}
+.chip.snap{color:#ffd9a8;border-color:#5a3a10;background:#201808}.chip.snap .dot{background:#d9a441}

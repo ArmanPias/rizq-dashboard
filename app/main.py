@@ -1,12 +1,12 @@
 import os, shutil
 from pathlib import Path
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, UploadFile, File, Body
+from fastapi import FastAPI, HTTPException, UploadFile, File, Body, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from . import config, service
 from .config import ROOT, IMPORTS_DIR, CADENCE_PRESETS
-from .adapters import gmail, clickup
+from .adapters import gmail, sheets
 
 load_dotenv(ROOT / ".env")
 app = FastAPI(title="Rizq Creation Dashboard", docs_url="/api/docs", redoc_url=None)
@@ -52,8 +52,8 @@ def summary():
 
 
 @app.post("/api/refresh")
-def refresh():
-    return service.refresh()
+def refresh(force: bool = False):
+    return service.refresh(force=force)
 
 
 @app.get("/api/status")
@@ -98,28 +98,38 @@ def gmail_remove(body: dict = Body(...)):
     return {"ok": True, "mailboxes": gmail.mailboxes()}
 
 
-@app.post("/api/clickup/test")
-def clickup_test():
-    load_dotenv(ROOT / ".env", override=True)
+@app.post("/api/sheets/test")
+def sheets_test():
+    """Titles-only connectivity check (one request per sheet). Never returns key contents."""
     try:
-        return {"ok": True, "user": clickup.test(service.effective_cfg()), "token_set": clickup.token_set()}
+        return {"ok": True, "sheets": sheets.test(service.effective_cfg()),
+                "service_account": sheets.service_account_email(service.effective_cfg())}
     except Exception as e:
-        return {"ok": False, "error": str(e), "token_set": clickup.token_set()}
+        return {"ok": False, "error": str(e)[:300], "service_account": sheets.service_account_email(service.effective_cfg())}
 
 
-@app.post("/api/clickup/token")
-def clickup_token(body: dict = Body(...)):
-    """Save a ClickUp personal API token to this computer's .env only. The value is never returned."""
-    load_dotenv(ROOT / ".env", override=True)
-    token = (body or {}).get("token") or ""
-    if (body or {}).get("clear"):
-        clickup.clear_token()
-        return {"ok": True, "token_set": False}
+@app.post("/api/sheets/key")
+async def sheets_key(request: Request):
+    """Save a service account key (pasted JSON body {"json": "..."} or an uploaded file) to
+    credentials/service-account.json on this computer (chmod 600). Contents are never echoed."""
+    ctype = request.headers.get("content-type", "")
     try:
-        user = clickup.set_token(token)
-        return {"ok": True, "user": user, "token_set": True}
+        if "multipart" in ctype:
+            form = await request.form()
+            f = form.get("file")
+            text = (await f.read()).decode("utf-8", "replace")
+        else:
+            body = await request.json()
+            if body.get("clear"):
+                p = sheets.resolve(sheets.DEFAULT_KEY)
+                if p.exists():
+                    p.unlink()
+                return {"ok": True, "key_present": False}
+            text = body.get("json") or ""
+        email = sheets.save_key(service.effective_cfg(), text)
+        return {"ok": True, "service_account": email, "key_present": True}
     except Exception as e:
-        return {"ok": False, "error": str(e), "token_set": clickup.token_set()}
+        return {"ok": False, "error": str(e)[:200]}
 
 
 @app.post("/api/upload/{kind}")

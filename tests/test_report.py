@@ -31,7 +31,7 @@ def check_report(r):
 def main():
     now = datetime(2026, 12, 9, 15, 0, tzinfo=TZ)  # a Wednesday
     crm, msgs = load(now)
-    cfg = config._merge(config.DEFAULTS, {})
+    cfg = config._merge(config.DEFAULTS, {"cadence": dict(config.CADENCE_RIZQ)})
     r = report.compute(crm, msgs, None, cfg, now=now)
     lb = check_report(r)
     t = lb["totals"]
@@ -80,7 +80,7 @@ def main():
         wb = make_sample._minimal_workbook(); f = Path(d) / "empty.xlsx"; wb.save(f)
         r5 = report.compute(crm_xlsx.parse_workbook(f), [], None, cfg, now=now)
         check_report(r5)
-        assert r5["kpis"]["contacts"] == 0 and r5["pipeline"]["deals"] == [] and r5["leaderboards"]["rows"] == []
+        assert r5["kpis"]["contacts"] == 0 and r5["pipeline"]["deals"] == [] and all(x["sent_total"] == 0 for x in r5["leaderboards"]["rows"])
     r6 = report.compute({}, [], None, cfg, now=now)
     check_report(r6)
     print("all report tests passed")

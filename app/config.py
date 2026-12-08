@@ -37,23 +37,33 @@ CADENCE_COURSE = {
         {"business_days": 2, "prefer_tue_thu": True, "skip_weekends": True},
     ],
 }
-CADENCE_PRESETS = {"rizq": CADENCE_RIZQ, "sparkstate": CADENCE_SPARKSTATE, "course": CADENCE_COURSE}
+# Creator Tracker / Brand sheets (Dec 8, 2026, Arman): at most 4 touches; waits of 3, 4, 5 and 7
+# business days (after touch 1, 2, 3 and the 7 before closing out). Replies and Do-Not-Contact stop
+# the sequence. Touch # and Next Follow-up Date are the sheet's own formulas and are never recomputed
+# here; these gaps are only used by non-sheet (sample/backup) data and for labels.
+CADENCE_TRACKER = {
+    "followups": 3, "gap_days": 3, "skip_weekends": True, "reply_sla_hours": 24,
+    "total_touches": 4, "lost_reason": "no reply",
+    "gaps": [{"business_days": 3, "skip_weekends": True}, {"business_days": 4, "skip_weekends": True},
+             {"business_days": 5, "skip_weekends": True}, {"business_days": 7, "skip_weekends": True}],
+}
+CADENCE_PRESETS = {"tracker": CADENCE_TRACKER, "rizq": CADENCE_RIZQ, "sparkstate": CADENCE_SPARKSTATE, "course": CADENCE_COURSE}
 
 DEFAULTS = {
     "agency_name": "Rizq Creation",
     "agency_domain": "rizqcreation.com",
     "timezone": "America/New_York",
-    "cadence": dict(CADENCE_RIZQ),
+    "cadence": dict(CADENCE_TRACKER),
     "daily_send_target": 50,          # emails to send per day (floor)
     "daily_find_target": 50,          # new contacts to find per day (floor)
     "per_inbox_send_cap": 35,         # soft cap on emails per mailbox per day
     "bounce_rate_max": 0.03,          # warn when bounce rate exceeds this
     # Outreach mailboxes used for send-capacity (inboxes × per_inbox_send_cap).
-    # Empty = use connected mailboxes. Configure when the inbox list is known.
-    "outreach_inboxes": [],
+    # The Settings tab INBOXES table of the Creator Tracker overrides this when the sheet is connected.
+    "outreach_inboxes": ["arman@rizqcreation.us", "pias@rizqcreation.us"],
     # Per-inbox state. An inbox with warming_until (YYYY-MM-DD) is excluded from send
-    # capacity until that date (sends may start on that day). Arman's inbox is in warm-up
-    # until about Dec 20, 2026.
+    # capacity until that date (sends may start on that day). Both outreach inboxes are in
+    # warm-up until Dec 20, 2026 (sends start about then).
     "inbox_states": [
         {"email": "arman@rizqcreation.us", "warming_until": "2026-12-20"},
         {"email": "pias@rizqcreation.us", "warming_until": "2026-12-20"},
@@ -73,16 +83,16 @@ DEFAULTS = {
                     "sheet_id": "", "service_account_json": "credentials/service-account.json"},
         "gmail": {"enabled": True, "credentials_file": "credentials/credentials.json",
                    "lookback_days": 180, "max_messages_per_mailbox": 3000},
-        "clickup": {
+        # Google Sheets (read-only) replaced ClickUp on Dec 8, 2026. ClickUp is never called.
+        "sheets": {
             "enabled": True,
-            "auto_discover": False,
-            "folder": "Rizq Creation",
-            "lists": [
-                {"id": "901423439770", "name": "Creators", "type": "creator"},
-                {"id": "901423439771", "name": "Brands", "type": "brand"},
-                {"id": "901423439772", "name": "Deals", "type": "deal"},
-                {"id": "901423439773", "name": "Activity Log", "type": "outreach"},
-            ],
+            "key_path": "credentials/service-account.json",
+            "min_refresh_minutes": 5,
+            "ids": {"creators": "1eckPa7NKXNs__nUlEqeGYF95LRXIIgBD9FkqaGy-a_Q",
+                    "brands": "1YOJM3kBxz6DcKGZPpK8xPAtaX4hEAPDb4JQE-uOCwcw"},
+            "tabs": {"creators": {"creators": "Creators", "log": "Outreach Log", "settings": "Settings"},
+                     "brands": {"brands": "Brands", "contacts": "Contacts", "log": "Outreach Log", "settings": "Settings"}},
+            "columns": {},
         },
         "csv_import": {"enabled": True, "folder": "imports"},
     },
@@ -142,7 +152,9 @@ _lock = threading.Lock()
 def _merge(base, over):
     out = copy.deepcopy(base)
     for k, v in (over or {}).items():
-        if isinstance(v, dict) and isinstance(out.get(k), dict):
+        if k == "cadence" and isinstance(v, dict):
+            out[k] = copy.deepcopy(v)  # a cadence is replaced as a whole, never mixed with another preset
+        elif isinstance(v, dict) and isinstance(out.get(k), dict):
             out[k] = _merge(out[k], v)
         else:
             out[k] = v
@@ -157,6 +169,12 @@ def load():
                 data = json.loads(CONFIG_PATH.read_text())
             except Exception:
                 data = {}
+            # Migration: the old built-in default cadence (1 follow-up, 3 days), saved by an earlier
+            # version, is dropped so the Creator Tracker cadence becomes the default (Dec 8, 2026).
+            cad = data.get("cadence")
+            if isinstance(cad, dict) and cad == {"followups": 1, "gap_days": 3, "skip_weekends": True, "reply_sla_hours": 24}:
+                data.pop("cadence", None)
+            data.get("sources", {}).pop("clickup", None)  # ClickUp is retired
         return _merge(DEFAULTS, data)
 
 
