@@ -93,6 +93,45 @@ def test_status_without_key():
     assert st["state"] in ("not_connected", "off")
 
 
+REAL_CONTACTS_H = ["Brand", "Contact name", "Title", "Priority", "LinkedIn", "Email", "Route / notes", "Truth status", "Source",
+                   "Outreach Status", "Outreach Inbox", "Touch #", "Last Email Date", "Next Follow-up Date", "Follow-up",
+                   "Do-Not-Contact", "Notes / last reply", "Contact key (auto)", "Status rank (auto)"]
+REAL_BRANDS_H = ["Brand", "Website", "Category", "Products", "Creators fit", "Universal", "Why qualified", "Best contact",
+                 "Best contact title", "Priority", "Public email / route", "Sponsored creators", "Category group", "Outreach status (best)"]
+REAL_SETTINGS = [["Defaults"], [], ["SENDING LIMITS (defaults)"], ["Setting", "Value"],
+                 ["Daily cap per inbox", "35"], ["Max touches per contact", "4"], [],
+                 ["FOLLOW-UP CADENCE (defaults)"], ["After touch #", "Wait (business days)"],
+                 ["1", "3"], ["2", "4"], ["3", "5"], ["4", "7"], [],
+                 ["INBOXES"], ["Inbox", "Daily cap (shared, both trackers)", "Brand sends today (Initial + Follow-up)"],
+                 ["arman@rizqcreation.us", "35", "0"], ["pias@rizqcreation.us", "35", "0"],
+                 ["inquiry@rizqcreation.com", "n/a (inbound only)", "0"]]
+
+
+def test_real_brand_headers():
+    cts = [REAL_CONTACTS_H,
+           ["Acme", "Pat", "Head", "P1", "", "pat@example.test", "", "Cross-checked", "x", "", "", "0", "", "", "", "", "", "k1", ""],
+           ["Acme", "Lee", "Mgr", "P2", "", "", "", "Conflict", "x", "Contacted", "arman@rizqcreation.us", "1", D(-3), D(-1), "Overdue", "", "", "k2", ""],
+           ["Bolt", "Sam", "Lead", "P3", "", "", "", "", "x", "Replied", "pias@rizqcreation.us", "1", D(-3), "", "", "TRUE", "", "k3", ""]]
+    br = [REAL_BRANDS_H, ["Acme"] + [""] * 12 + [""], ["Bolt"] + [""] * 12 + [""]]
+    c = cache(contacts=cts)
+    c["sheets"]["brands"]["tabs"]["brands"]["rows"] = br
+    c["sheets"]["brands"]["tabs"]["settings"] = {"title": "Settings", "rows": REAL_SETTINGS}
+    c["sheets"]["brands"]["tabs"]["log"] = {"title": "Outreach Log", "rows": [["Date", "Inbox", "Contact", "Contact key", "Touch #", "Type", "Subject", "Gmail thread link", "Logged by"]]}
+    p, r = run(c)
+    tr = p["tracking"]["brands"]
+    assert tr["present"] and tr["tab"] == "Contacts" and tr["log"]
+    assert set(tr["columns"]) == {"status", "inbox", "touch", "last_email", "next_followup", "followup_flag", "dnc"}, tr
+    bs = r["pipeline"]["brand_status_counts"]
+    assert bs["Not started"] == 1 and bs["New"] == 0 and bs["Contacted"] == 1 and bs["Replied"] == 1, bs
+    due = {x["name"] for x in r["action_items"]["followups_due"]}
+    assert "Lee" in due and "Pat" not in due and "Sam" not in due  # Sam is DNC
+    assert p["settings"]["max_touches"] == 4 and p["settings"]["gaps"] == [3, 4, 5, 7]
+    assert [i["email"] for i in p["settings"]["inboxes"]] == ["arman@rizqcreation.us", "pias@rizqcreation.us"]
+    # The Brands roll-up column "Outreach status (best)" is never taken as a contact status.
+    h = REAL_BRANDS_H
+    assert sheets.col(h, sheets.COLUMNS["status"], skip=("best",)) is None
+
+
 def main():
     test_creators_and_brands(); test_sheet_columns_are_authoritative(); test_log_combined_per_inbox_cap()
     test_warmup_is_neutral_and_clickup_dead(); test_status_without_key()

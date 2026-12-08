@@ -277,14 +277,14 @@ function sectionPipeline(r) {
   const e = m.empty || {};
   const sheetsMode = m.mode === "sheets";
   const order = STAGES;
-  const cols = (groups, fmt) => `<div class="stagecols">${order.map((s) => { const it = (groups && groups[s]) || []; return `<div class="stagecol"><h4><span class="lab">${s}</span><span class="n">${it.length}</span></h4>${it.slice(0, 8).map((x) => `<div class="it">${fmt(x)}</div>`).join("")}${it.length > 8 ? `<div class="more">+${it.length - 8} more</div>` : (it.length ? "" : `<div class="more">—</div>`)}</div>`; }).join("")}</div>`;
+  const cols = (groups, fmt, ord) => `<div class="stagecols">${(ord || order).map((s) => { const it = (groups && groups[s]) || []; return `<div class="stagecol"><h4><span class="lab">${s}</span><span class="n">${it.length}</span></h4>${it.slice(0, 8).map((x) => `<div class="it">${fmt(x)}</div>`).join("")}${it.length > 8 ? `<div class="more">+${it.length - 8} more</div>` : (it.length ? "" : `<div class="more">—</div>`)}</div>`; }).join("")}</div>`;
   const creatorsTotal = p.creators_by_stage ? Object.values(p.creators_by_stage).reduce((a, b) => a + b, 0) : 0;
   const brandTracked = !sheetsMode || !!p.brand_status_counts;
   const brandsTotal = p.brands_by_stage ? Object.values(p.brands_by_stage).reduce((a, b) => a + b, 0) : 0;
   const brandCard = brandTracked
     ? card("Brands", brandsTotal, sheetsMode ? "Brand contacts by Status, from the Brand Contacts sheet." : "Same stages as creators. Won replaces the old Deal stage.",
-        funnelHtml(f.brand, e.brands) + (sheetsMode ? statusChips(p.brand_status_counts, m.status_order) : "") +
-        (p.brand_pipeline && Object.values(p.brands_by_stage).some(Boolean) ? `<div style="margin-top:16px">${cols(p.brand_pipeline, (x) => `<b>${esc(x.name)}</b><div class="muted">${esc(x.category || "")}${x.contacts ? " · " + x.contacts + " contact(s)" : ""}</div>`)}</div>` : ""))
+        funnelHtml(f.brand, e.brands) + (sheetsMode ? statusChips(p.brand_status_counts, p.brand_status_order || m.status_order) : "") +
+        (p.brand_pipeline && Object.values(p.brands_by_stage).some(Boolean) ? `<div style="margin-top:16px">${cols(p.brand_pipeline, (x) => `<b>${esc(x.name)}</b><div class="muted">${esc(x.category || "")}${x.contacts ? " · " + x.contacts + " contact(s)" : ""}</div>`, Object.keys(p.brand_pipeline || {}).includes("Not started") ? ["Not started", ...order] : null)}</div>` : ""))
     : card("Brands", null, "Pipeline by Status needs outreach tracking on the Brand Contacts sheet.", empty(e.brands || "Brand outreach tracking is not in the Brand Contacts sheet yet. See the Brands &amp; contacts section below for counts by Priority and Truth status."));
   return `<section class="section" id="pipeline"><h2>Pipeline by status</h2>
     <div class="grid2">

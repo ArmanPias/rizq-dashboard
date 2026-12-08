@@ -37,7 +37,7 @@ DEFAULT_TABS = {
 # Header names (first match wins). Override any of them in config.sources.sheets.columns.
 COLUMNS = {
     "name": ["Display name", "Creator", "Name"],
-    "status": ["Status"],
+    "status": ["Status", "Outreach Status"],
     "priority": ["Priority"],
     "score": ["Qualification Score", "Score"],
     "inbox": ["Outreach Inbox", "Inbox"],
@@ -78,11 +78,12 @@ def _n(s):
     return re.sub(r"[^a-z0-9#]+", " ", str(s or "").lower()).strip()
 
 
-def col(headers, names):
-    """Index of the first header matching any name (exact, then prefix); None when absent."""
+def col(headers, names, skip=()):
+    """Index of the first header matching any name (exact, then prefix); None when absent.
+    Headers containing a word from `skip` are ignored (e.g. the Brands roll-up "Outreach status (best)")."""
     if isinstance(names, str):
         names = [names]
-    hn = [_n(h) for h in headers]
+    hn = ["" if any(k in _n(h).split() for k in skip) else _n(h) for h in headers]
     want = [_n(x) for x in names if x]
     for w in want:
         if w in hn:
@@ -98,7 +99,7 @@ def colmap(headers, table, over=None):
     out = {}
     for k, names in table.items():
         names = list((over or {}).get(k) or []) + list(names)
-        out[k] = col(headers, names)
+        out[k] = col(headers, names, skip=("best",) if k == "status" else ())
     return out
 
 
@@ -379,7 +380,9 @@ def _person_rows(rows, over, kind, today):
         added = parse_date(cell(r, cm["date_added"]), today)
         closed = _n(status) == "closed"
         t = {
-            "id": f"{kind}:{i}", "row": i, "name": name, "type": kind, "status": status or "New",
+            "id": f"{kind}:{i}", "row": i, "name": name, "type": kind,
+            # A blank outreach status on a brand contact means "not started", not New.
+            "status": status or ("Not started" if kind == "brand" else "New"),
             "stage": _status_stage(status or "New"), "emails": emails,
             "url": cell(r, cm["channel_link"]) if kind == "creator" else cell(r, cm["website"]),
             "company": cell(r, cm["brand"]) if kind == "brand" else None,
@@ -423,7 +426,7 @@ def _settings(rows):
         an = _n(a)
         if an == "daily cap per inbox":
             out["daily_cap"] = to_int(b)
-        elif an == "max touches per creator":
+        elif an in ("max touches per creator", "max touches per contact"):
             out["max_touches"] = to_int(b)
         elif an.startswith("follow up cadence"):
             mode = "gaps"
@@ -432,7 +435,9 @@ def _settings(rows):
         elif mode == "gaps" and re.fullmatch(r"\d+", a.strip() or "x"):
             out["gaps"].append(to_int(b))
         elif mode == "inboxes" and "@" in a:
-            out["inboxes"].append({"email": a.strip().lower(), "cap": to_int(b), "role": cell(r, 2)})
+            # "n/a (inbound only)" marks an inbox that does no outreach: leave it out.
+            if "inbound" not in _n(b) and "n a" != _n(b):
+                out["inboxes"].append({"email": a.strip().lower(), "cap": to_int(b), "role": cell(r, 2)})
         elif mode == "inboxes" and not a and not b and not cell(r, 2):
             pass
     return out

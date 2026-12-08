@@ -544,7 +544,13 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
                 "conv_from_top": (round(count / n, 4) if n else None),
             })
             prev = count
-        return {"steps": out, "lost": by.get("Lost", 0), "total": n, "closed": 0}
+        res = {"steps": out, "lost": by.get("Lost", 0), "total": n, "closed": 0}
+        if kind == "brand" and sheets_mode:
+            ns = sum(1 for s in rows if (s.get("clickup_status") or "").strip().lower() in ("", "not started"))
+            if ns:
+                res["steps"] = [{"step": "Not started", "count": ns, "in_stage": ns, "conv_from_prev": None, "conv_from_top": None}] + \
+                    [dict(x, count=x["count"] - ns) if x["step"] == "New" else x for x in out]
+        return res
 
     def rate_block(kind):
         rows = [s for s in view if s["type"] == kind]
@@ -601,7 +607,9 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
     # Batch send queue: due follow-ups first, then fresh prospects (gate passed, best score first).
     queue = [dict(slim(s), queue_reason="Follow-up " + ("overdue" if s["due_status"] == "overdue" else "due today")) for s in sorted(due, key=lambda s: s["next_due"])]
     # Fresh prospects belong to no mailbox yet, so they are queued whatever the selector says.
-    prospects = [s for s in full if s["stage"] in PRE_CONTACT_STAGES and s["touches"] == 0 and not s.get("dnc")]
+    def not_started(s):
+        return sheets_mode and s["type"] == "brand" and (s.get("clickup_status") or "").strip().lower() in ("", "not started")
+    prospects = [s for s in full if s["stage"] in PRE_CONTACT_STAGES and s["touches"] == 0 and not s.get("dnc") and not not_started(s)]
     pros_sorted = sorted(prospects, key=lambda s: (not key2c[s["key"]].gate, -(key2c[s["key"]].score or 0),
                                                     0 if s["type"] == "creator" else 1, s["name"].lower()))
     for s in pros_sorted:
@@ -756,8 +764,10 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
     # ---------- Pipeline & deals (CRM-wide, not mailbox-filtered) ----------
     def by_stage(items):
         out = {s: [] for s in STAGES}
+        if any(it["stage"] == "Not started" for it in items):
+            out = {"Not started": [], **out}
         for it in items:
-            out.setdefault(it["stage"] if it["stage"] in STAGES else "Prospect", []).append(it)
+            out.setdefault(it["stage"] if it["stage"] in out else "Prospect", []).append(it)
         return out
     roster = by_stage([{"name": s["name"], "stage": s["stage"], "sub": s["sub"], "email": s["email"],
                         "last_contact": s["last_contact"], "replied": s["replied"],
@@ -782,6 +792,8 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
         if not name or name in companies:
             continue
         stg = b["stage"] if b["stage"] in STAGES else "Prospect"
+        if sheets_mode and (b.get("clickup_status") or "").strip().lower() in ("", "not started"):
+            stg = "Not started"  # blank Outreach Status on the Brand Contacts sheet
         companies[name] = {"name": name, "stage": stg, "category": b.get("sub"), "contacts": 1, "source": "ClickUp"}
     brand_pipe = by_stage(list(companies.values()))
     cut_rate = float(crm.get("settings", {}).get("agency_cut") or cfg.get("agency_cut") or 0.2)
@@ -894,12 +906,17 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
         for t in (clickup or {}).get("tasks", []):
             if t.get("type") != kind:
                 continue
-            k = "Closed" if t.get("closed") else normalize_stage(t.get("status") or "New")
+            raw_st = (t.get("status") or "").strip()
+            if kind == "brand" and raw_st.lower() in ("", "not started"):
+                k = "Not started"  # blank Outreach Status on the Brand Contacts sheet
+            else:
+                k = "Closed" if t.get("closed") else normalize_stage(raw_st or "New")
             out[k] = out.get(k, 0) + 1
         return out
 
     pipeline["creator_status_counts"] = status_counts("creator")
     pipeline["brand_status_counts"] = status_counts("brand") if brand_tracking.get("present") else None
+    pipeline["brand_status_order"] = (["Not started"] if (pipeline["brand_status_counts"] or {}).get("Not started") else []) + STATUS_ORDER if pipeline["brand_status_counts"] is not None else None
     if sheets_mode and book:
         kpis["brands"] = book["totals"]["brands"]
         kpis["brand_contacts"] = book["totals"]["contacts"]
