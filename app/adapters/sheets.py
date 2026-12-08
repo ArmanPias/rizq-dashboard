@@ -548,8 +548,9 @@ def build_payload(cache, cfg, tz=None):
         bc = [t for t in brand_tasks if t["stage"] not in ("New", "Prospect") and not t["closed"]]
         hyg["brands"].append({"check": "Contacted, no inbox assigned", "count": sum(1 for t in bc if not t.get("inbox")),
                               "status": "Check" if any(not t.get("inbox") for t in bc) else "OK"})
-        hyg["brands"].append({"check": "Missing email", "count": sum(1 for t in brand_tasks if not t["emails"]),
-                              "status": "Check" if any(not t["emails"] for t in brand_tasks) else "OK"})
+        started = [t for t in brand_tasks if (t.get("status") or "").strip().lower() not in ("", "not started")]
+        hyg["brands"].append({"check": "Missing email (started contacts)", "count": sum(1 for t in started if not t["emails"]),
+                              "status": "Check" if any(not t["emails"] for t in started) else "OK"})
         hyg["brands"].append({"check": "Do-Not-Contact (info)", "count": sum(1 for t in brand_tasks if t.get("dnc")), "status": "Info"})
     return {
         "ok": True, "source": "sheets", "tasks": tasks + brand_tasks, "lists": [],
