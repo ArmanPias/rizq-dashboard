@@ -6,7 +6,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from . import config, service
 from .config import ROOT, IMPORTS_DIR, CADENCE_PRESETS
-from .adapters import gmail, sheets, youtube_rss
+from .adapters import gmail, sheets, youtube_rss, quotes
 
 load_dotenv(ROOT / ".env")
 app = FastAPI(title="Rizq Creation Dashboard", docs_url="/api/docs", redoc_url=None)
@@ -187,3 +187,21 @@ def refresh_tracked_creators(body: dict = Body(default={})):
     lookup = {c["id"]: c for c in (rep.get("creators_catalog") or [])}
     res = youtube_rss.refresh_all_tracked(creators_lookup=lookup, stale_only=stale_only, stale_days=stale_days)
     return {"ok": True, **res}
+
+
+@app.get("/api/creators/quotes")
+def get_creator_quotes():
+    return quotes.load_quotes()
+
+
+@app.post("/api/creators/{creator_id}/quote")
+def save_creator_quote(creator_id: str, body: dict = Body(...)):
+    entry = quotes.upsert_quote(
+        creator_id=creator_id,
+        actual_creator_quote=body.get("actual_creator_quote"),
+        brand_quote=body.get("brand_quote"),
+        final_locked_quote=body.get("final_locked_quote"),
+        locked=bool(body.get("locked", False)),
+        notes=body.get("notes", ""),
+    )
+    return {"ok": True, "creator_id": creator_id, "quote": entry}

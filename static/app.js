@@ -9,6 +9,7 @@
     brandFilters: { q: "", group: "", signal: "", readiness: "", priority: "", sort: "rank" },
     drawer: null,
     busyTrack: {},
+    quotes: {},
   };
 
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -39,6 +40,132 @@
   function fmtPct(r, digits = 1) {
     if (r === null || r === undefined || Number.isNaN(Number(r))) return "–";
     return Number(r).toFixed(digits) + "%";
+  }
+
+
+  function fmtUsd(n) {
+    if (n === null || n === undefined || n === "" || Number.isNaN(Number(n))) return "–";
+    return "$" + Math.round(Number(n)).toLocaleString();
+  }
+
+  function parseAvgViewsNum(raw) {
+    if (raw === null || raw === undefined || raw === "") return null;
+    if (typeof raw === "number") return raw;
+    const s = String(raw).trim().toUpperCase().replace(/,/g, "");
+    const m = s.match(/^([0-9.]+)\s*([KM])?$/);
+    if (!m) return null;
+    let v = parseFloat(m[1]);
+    if (m[2] === "K") v *= 1000;
+    if (m[2] === "M") v *= 1000000;
+    return Math.round(v);
+  }
+
+  function engagementTier(pct) {
+    if (pct === null || pct === undefined || Number.isNaN(Number(pct))) {
+      return { label: "No data", cls: "" };
+    }
+    const p = Number(pct);
+    if (p >= 5.0) return { label: "Elite", cls: "pill-green" };
+    if (p >= 3.5) return { label: "Strong", cls: "pill-green" };
+    if (p >= 2.0) return { label: "Solid", cls: "pill-blue" };
+    return { label: "Below Avg", cls: "pill-amber" };
+  }
+
+  function resolveBenchmarkPricing(c, p) {
+    const hasSheet = Boolean(p && (p.creator_price_est || p.brand_quote_est || p.avg_views_course));
+    if (hasSheet) {
+      return {
+        avg_views: p.avg_views_course || c.avg_views || "–",
+        creator_est: p.creator_price_est || "–",
+        brand_est: p.brand_quote_est || "–",
+        notes: p.notes || "",
+        autoFallback: false,
+      };
+    }
+    // Live $0 fallback when sheet AW-AZ is blank (25 newest creators): $10-$20 CPM creator, $20-$30 CPM brand
+    const baseViews = parseAvgViewsNum(c.engaged_avg_views) || parseAvgViewsNum(c.avg_views);
+    if (baseViews && baseViews > 0) {
+      const round50 = (x) => Math.max(150, Math.round(x / 50) * 50);
+      const cLo = round50((baseViews / 1000) * 10);
+      const cHi = round50((baseViews / 1000) * 20);
+      const bLo = round50((baseViews / 1000) * 20);
+      const bHi = round50((baseViews / 1000) * 30);
+      return {
+        avg_views: baseViews.toLocaleString(),
+        creator_est: `${fmtUsd(cLo)}–${fmtUsd(cHi)}`,
+        brand_est: `${fmtUsd(bLo)}–${fmtUsd(bHi)}`,
+        notes: "Auto-calculated on the fly from channel Avg Views ($10–$20 CPM creator range / $20–$30 CPM brand pitch) because Creator Tracker columns AW–AZ are blank for this row. Read-only — never written to Google Sheets.",
+        autoFallback: true,
+      };
+    }
+    return { avg_views: "–", creator_est: "–", brand_est: "–", notes: "", autoFallback: false };
+  }
+
+  function svgInteractiveRssChart(series, benchmarkViews, avgRecentViews) {
+    if (!series || series.length < 2) return "";
+    const W = 440, H = 132, padL = 8, padR = 8, padT = 16, padB = 22;
+    const vals = series.map(v => Number(v.views || 0));
+    const refVal = benchmarkViews || avgRecentViews || 0;
+    const maxV = Math.max(...vals, refVal, 1);
+    const minV = Math.min(...vals, refVal > 0 ? refVal : Infinity, 0);
+    const span = Math.max(maxV - minV, 1);
+    const stepX = (W - padL - padR) / Math.max(vals.length - 1, 1);
+    const yOf = (val) => padT + (1 - (val - minV) / span) * (H - padT - padB);
+
+    const pts = series.map((v, i) => ({
+      x: +(padL + i * stepX).toFixed(1),
+      y: +yOf(Number(v.views || 0)).toFixed(1),
+      v,
+    }));
+
+    const linePts = pts.map(p => `${p.x},${p.y}`).join(" ");
+    const areaPts = `${pts[0].x},${H - padB} ${linePts} ${pts[pts.length - 1].x},${H - padB}`;
+    const refY = refVal > 0 ? +yOf(refVal).toFixed(1) : null;
+    const refLabel = benchmarkViews ? `Benchmark ${fmtNum(benchmarkViews)}` : `RSS Avg ${fmtNum(avgRecentViews)}`;
+    const baseForPct = refVal > 0 ? refVal : (avgRecentViews || 1);
+
+    const firstDate = (series[0].published || "").slice(5, 10);
+    const lastDate = (series[series.length - 1].published || "").slice(5, 10);
+
+    return `
+      <div class="rss-chart-wrap" id="rss-chart-wrap">
+        <svg viewBox="0 0 ${W} ${H}" class="rss-chart-svg" role="img" aria-label="Recent upload views trend">
+          <defs>
+            <linearGradient id="rssGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#f16b20" stop-opacity="0.32" />
+              <stop offset="100%" stop-color="#f16b20" stop-opacity="0.02" />
+            </linearGradient>
+          </defs>
+          ${refY !== null ? `
+            <line x1="${padL}" y1="${refY}" x2="${W - padR}" y2="${refY}" stroke="rgba(255,255,255,0.28)" stroke-dasharray="4 4" stroke-width="1" />
+            <text x="${W - padR}" y="${Math.max(11, refY - 4)}" text-anchor="end" fill="#9ca3af" font-size="9.5" font-weight="600">${esc(refLabel)}</text>
+          ` : ""}
+          <polygon points="${areaPts}" fill="url(#rssGrad)" />
+          <polyline fill="none" stroke="#f16b20" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" points="${linePts}" />
+          ${pts.map((p, idx) => {
+            const diffPct = Math.round(((Number(p.v.views || 0) - baseForPct) / baseForPct) * 100);
+            const dotColor = Number(p.v.views || 0) >= baseForPct ? "#22c55e" : "#f16b20";
+            return `
+              <g class="rss-point-group"
+                 data-rss-idx="${idx}"
+                 data-title="${esc(p.v.title || "Upload")}"
+                 data-date="${esc(p.v.published || "")}"
+                 data-views="${esc(fmtNum(p.v.views))}"
+                 data-views-exact="${esc(Number(p.v.views || 0).toLocaleString())}"
+                 data-likes="${p.v.likes !== null && p.v.likes !== undefined ? esc(Number(p.v.likes).toLocaleString()) : ""}"
+                 data-pct="${diffPct >= 0 ? "+" + diffPct : diffPct}%">
+                <rect x="${Math.max(0, p.x - stepX / 2)}" y="0" width="${Math.max(18, stepX)}" height="${H - padB}" fill="transparent" style="cursor:pointer" />
+                <circle cx="${p.x}" cy="${p.y}" r="3.6" fill="${dotColor}" stroke="#0b0f17" stroke-width="1.5" class="rss-dot" />
+              </g>
+            `;
+          }).join("")}
+          <text x="${padL}" y="${H - 5}" fill="#6b7280" font-size="9.5">${esc(firstDate || "Oldest")}</text>
+          <text x="${W / 2}" y="${H - 5}" text-anchor="middle" fill="#6b7280" font-size="9.5">Hover any upload for details (${series.length} videos)</text>
+          <text x="${W - padR}" y="${H - 5}" text-anchor="end" fill="#6b7280" font-size="9.5">${esc(lastDate || "Newest")}</text>
+        </svg>
+        <div class="rss-tooltip hidden" id="rss-tooltip"></div>
+      </div>
+    `;
   }
 
   function fmtRate(r) {
@@ -142,12 +269,17 @@
   }
 
   async function loadAll() {
-    const [repRes, stRes] = await Promise.all([
+    const [repRes, stRes, qRes] = await Promise.all([
       fetch("/api/report"),
       fetch("/api/status"),
+      fetch("/api/creators/quotes").catch(() => null),
     ]);
     state.report = await repRes.json();
     state.status = await stRes.json();
+    if (qRes && qRes.ok) {
+      const qData = await qRes.json();
+      state.quotes = qData.quotes || {};
+    }
     updateHeader();
     renderTab();
     if (state.drawer) renderDrawer();
@@ -1089,50 +1221,151 @@
         </div>
       </div>
 
+      ${(() => {
+        const engTier = engagementTier(c.engagement_pct);
+        const benchViewsNum = parseAvgViewsNum(p.avg_views_course) || parseAvgViewsNum(c.avg_views);
+        const rssAvg = snap && snap.avg_recent_views ? Number(snap.avg_recent_views) : null;
+        const momentumPct = (rssAvg && benchViewsNum) ? Math.round(((rssAvg - benchViewsNum) / benchViewsNum) * 100) : null;
+        const bestVid = snap && snap.best_recent_video ? snap.best_recent_video : null;
+        const bp = resolveBenchmarkPricing(c, p);
+        const q = state.quotes[c.id] || {};
+        const actualQ = q.actual_creator_quote;
+        const brandQ = q.brand_quote;
+        const finalQ = q.final_locked_quote;
+        const isLocked = Boolean(q.locked);
+        const sellPrice = (finalQ !== null && finalQ !== undefined) ? finalQ : brandQ;
+        const spreadDollars = (actualQ !== null && actualQ !== undefined && sellPrice !== null && sellPrice !== undefined) ? (sellPrice - actualQ) : null;
+        const spreadPct = (spreadDollars !== null && sellPrice > 0) ? Math.round((spreadDollars / sellPrice) * 100) : null;
+        const quoteBadge = isLocked
+          ? `<span class="pill pill-green">FINAL QUOTE LOCKED ✓</span>`
+          : ((actualQ != null || brandQ != null || finalQ != null)
+            ? `<span class="pill pill-blue">ACTIVE QUOTE</span>`
+            : (bp.autoFallback
+              ? `<span class="pill pill-amber">AUTO-ESTIMATED · SHEET BLANK</span>`
+              : `<span class="pill pill-amber">ESTIMATED · NOT A QUOTED RATE</span>`));
+
+        return `
       <div class="drawer-section">
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
-          <h4 style="margin:0">${snap && snap.view_series && snap.view_series.length >= 2 ? "Recent Upload Views Trend ($0 YouTube RSS)" : "Views Benchmark & Engagement Ring"}</h4>
-          ${snap && snap.views_trend_pct !== null && snap.views_trend_pct !== undefined ? `<span class="pill ${snap.views_trend_pct >= 0 ? "pill-green" : "pill-red"}">${snap.views_trend_pct >= 0 ? "+" : ""}${snap.views_trend_pct}% trend</span>` : ""}
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+          <div>
+            <h4 style="margin:0">${snap && snap.view_series && snap.view_series.length >= 2 ? "Recent Upload Views Trend ($0 YouTube RSS)" : "Views Benchmark &amp; Engagement"}</h4>
+            <div style="font-size:11px;color:var(--text-muted);margin-top:2px">
+              ${snap && snap.view_series && snap.view_series.length >= 2
+                ? "Comparing newest half of recent RSS uploads vs. prior half · dashed line = channel benchmark"
+                : "Turn on $0 YouTube RSS above to plot live upload views, cadence &amp; momentum"}
+            </div>
+          </div>
+          ${snap && snap.views_trend_pct !== null && snap.views_trend_pct !== undefined
+            ? `<span class="pill ${snap.views_trend_pct >= 0 ? "pill-green" : "pill-red"}" title="Newest uploads avg vs. prior uploads avg from $0 YouTube RSS">${snap.views_trend_pct >= 0 ? "+" : ""}${snap.views_trend_pct}% recent vs. prior</span>`
+            : ""}
         </div>
+
+        ${snap && snap.view_series && snap.view_series.length >= 2 ? `
+          <div class="rss-kpi-strip">
+            <div class="rss-kpi">
+              <div class="rk-lbl">Recent RSS Avg</div>
+              <div class="rk-val">${fmtNum(rssAvg)}</div>
+            </div>
+            <div class="rss-kpi">
+              <div class="rk-lbl">Best Recent Video</div>
+              <div class="rk-val" style="color:var(--green)">${bestVid ? fmtNum(bestVid.views) : "–"}</div>
+            </div>
+            <div class="rss-kpi">
+              <div class="rk-lbl">Upload Cadence</div>
+              <div class="rk-val">${snap.upload_pace_days ? snap.upload_pace_days + "d" : "–"}</div>
+            </div>
+            <div class="rss-kpi">
+              <div class="rk-lbl">vs. Channel Avg</div>
+              <div class="rk-val" style="color:${momentumPct === null ? "var(--text)" : (momentumPct >= 0 ? "var(--green)" : "#f87171")}">
+                ${momentumPct !== null ? (momentumPct >= 0 ? "+" : "") + momentumPct + "%" : "–"}
+              </div>
+            </div>
+          </div>
+        ` : ""}
+
         <div style="display:grid;grid-template-columns:1fr auto;gap:14px;align-items:center">
-          <div class="spark-box">
+          <div class="spark-box" style="padding:10px 12px">
             ${snap && snap.view_series && snap.view_series.length >= 2
-              ? svgSparkline(snap.view_series.map(v => v.views), "#22c55e", 76, 380)
+              ? svgInteractiveRssChart(snap.view_series, benchViewsNum, rssAvg)
               : `<div class="bar-list">
                   <div class="bar-row-head"><span class="bar-name">Avg Views</span><span class="bar-num">${valOrDash(c.avg_views)}</span></div>
                   <div class="bar-row-head"><span class="bar-name">Engaged Avg Views</span><span class="bar-num">${valOrDash(c.engaged_avg_views)}</span></div>
-                  <div class="bar-row-head"><span class="bar-name">Benchmark Est. Avg Views</span><span class="bar-num">${valOrDash(p.avg_views_course)}</span></div>
+                  <div class="bar-row-head"><span class="bar-name">Benchmark Est. Avg Views</span><span class="bar-num">${valOrDash(bp.avg_views)}</span></div>
                   <div class="bar-row-head"><span class="bar-name">Stability / Pace</span><span class="bar-num">${valOrDash(c.stability)} · ${valOrDash(c.upload_pace)}</span></div>
                 </div>`}
           </div>
-          <div style="text-align:center">
+          <div style="text-align:center;min-width:86px">
             ${svgRing(Math.min(100, (c.engagement_pct || 0) * 10), "#f16b20", 72, c.engagement_pct !== null && c.engagement_pct !== undefined ? c.engagement_pct.toFixed(1) + "%" : "–")}
-            <div style="font-size:11px;color:var(--text-muted);margin-top:3px">Eng. ${valOrDash(c.engagement)}</div>
+            <div style="font-size:11px;color:var(--text-muted);margin-top:4px">Eng. ${valOrDash(c.engagement)}</div>
+            <div style="margin-top:4px"><span class="pill ${engTier.cls}" style="font-size:10px;padding:2px 7px">${esc(engTier.label)}</span></div>
           </div>
         </div>
       </div>
 
       <div class="pricing-box">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-          <strong style="font-size:13.5px;color:#fde68a">Pricing Estimate (Integration)</strong>
-          <span class="pill pill-amber">ESTIMATED · NOT A QUOTED RATE</span>
+          <div>
+            <strong style="font-size:13.5px;color:#fde68a">Deal Pricing &amp; Quote Pipeline</strong>
+            <div class="internal-only" style="font-size:11px;color:var(--text-muted);margin-top:2px">Saved locally on your Mac · never written to Google Sheets</div>
+          </div>
+          ${quoteBadge}
         </div>
-        <div class="pricing-grid">
-          <div class="pricing-cell">
-            <div class="plbl">Est. Avg Views (Benchmark)</div>
-            <div class="pval">${valOrDash(p.avg_views_course)}</div>
+
+        <div class="quote-stages-grid">
+          <div class="quote-stage-card">
+            <div class="qs-step">STAGE 1 · IMA BENCHMARK EST.</div>
+            <div class="qs-main">${valOrDash(bp.brand_est)}</div>
+            <div class="qs-sub">Views basis: ${valOrDash(bp.avg_views)}</div>
+            <div class="qs-sub internal-only">Creator Est: <strong>${valOrDash(bp.creator_est)}</strong></div>
           </div>
-          <div class="pricing-cell internal-only">
-            <div class="plbl">Est. Creator Price</div>
-            <div class="pval">${valOrDash(p.creator_price_est)}</div>
+
+          <div class="quote-stage-card internal-only">
+            <div class="qs-step">STAGE 2 · ACTUAL CREATOR QUOTE</div>
+            <div class="qs-input-row">
+              <span class="qs-dollar">$</span>
+              <input type="number" min="0" step="50" id="q-actual" class="qs-input" placeholder="e.g. 1200" value="${actualQ != null ? esc(actualQ) : ""}" />
+            </div>
+            <div class="qs-sub">What creator quoted us</div>
           </div>
-          <div class="pricing-cell">
-            <div class="plbl">Est. Brand Quote</div>
-            <div class="pval">${valOrDash(p.brand_quote_est)}</div>
+
+          <div class="quote-stage-card">
+            <div class="qs-step">STAGE 3 · BRAND QUOTE</div>
+            <div class="qs-input-row internal-only">
+              <span class="qs-dollar">$</span>
+              <input type="number" min="0" step="50" id="q-brand" class="qs-input" placeholder="e.g. 1800" value="${brandQ != null ? esc(brandQ) : ""}" />
+            </div>
+            <div class="qs-brand-only-val">${brandQ != null ? fmtUsd(brandQ) : valOrDash(bp.brand_est)}</div>
+            <div class="qs-sub internal-only" id="q-margin-line">
+              ${spreadDollars !== null
+                ? `Spread: <strong style="color:${spreadDollars >= 0 ? "var(--green)" : "#f87171"}">${spreadDollars >= 0 ? "+" : ""}${fmtUsd(spreadDollars)} (${spreadPct}%)</strong>`
+                : "Agency pitch to brand"}
+            </div>
+          </div>
+
+          <div class="quote-stage-card ${isLocked ? "locked-card" : ""}">
+            <div class="qs-step">STAGE 4 · FINAL LOCKED QUOTE</div>
+            <div class="qs-input-row internal-only">
+              <span class="qs-dollar">$</span>
+              <input type="number" min="0" step="50" id="q-final" class="qs-input" placeholder="e.g. 1650" value="${finalQ != null ? esc(finalQ) : ""}" />
+            </div>
+            <div class="qs-brand-only-val">${finalQ != null ? fmtUsd(finalQ) : (brandQ != null ? fmtUsd(brandQ) : "TBD")}</div>
+            <div class="qs-sub">${isLocked ? "Locked agreement ✓" : "Final agreed deal price"}</div>
           </div>
         </div>
-        ${p.notes ? `<details class="internal-details internal-only"><summary>Estimation methodology</summary><div class="pricing-note">${esc(p.notes)}</div></details>` : ""}
+
+        <div class="quote-actions internal-only">
+          <input type="text" id="q-notes" class="qs-notes-input" placeholder="Deal note (e.g. 60s mid-roll + pinned link)…" value="${esc(q.notes || "")}" />
+          <label class="qs-lock-toggle">
+            <input type="checkbox" id="q-locked" ${isLocked ? "checked" : ""} />
+            <span>Lock Deal</span>
+          </label>
+          <button class="btn btn-sm btn-primary" id="btn-save-quote" data-id="${esc(c.id)}">Save Quote</button>
+        </div>
+
+        ${bp.notes ? `<details class="internal-details internal-only"><summary>Estimation methodology</summary><div class="pricing-note">${esc(bp.notes)}</div></details>` : ""}
       </div>
+        `;
+      })()}
 
       <div class="drawer-section">
         <h4>Promoted &amp; Linked Brands (${linked.length}) — Click matched brands to jump</h4>
@@ -1155,15 +1388,25 @@
             <div class="kv-item"><div class="k">Latest Upload</div><div class="v">${valOrDash(snap.latest_upload)}</div></div>
             <div class="kv-item"><div class="k">Detected Sponsor Domains</div><div class="v">${snap.sponsor_domains && snap.sponsor_domains.length ? esc(snap.sponsor_domains.join(", ")) : "–"}</div></div>
           </div>
-          ${(snap.videos || []).slice(0, 5).map(v => `
-            <div style="padding:8px 0;border-top:1px solid rgba(255,255,255,0.06);display:flex;justify-content:space-between;gap:10px;font-size:12.5px">
-              <div>
+          ${(snap.videos || []).slice(0, 6).map(v => {
+            const pctVsAvg = (snap.avg_recent_views && typeof v.views === "number")
+              ? Math.round(((v.views - snap.avg_recent_views) / snap.avg_recent_views) * 100)
+              : null;
+            return `
+            <div style="padding:8px 0;border-top:1px solid rgba(255,255,255,0.06);display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:12.5px">
+              <div style="min-width:0">
                 <a href="${esc(v.link)}" target="_blank" rel="noopener" style="color:var(--text);font-weight:600;text-decoration:none">${esc(v.title)} ↗</a>
-                <div style="font-size:11px;color:var(--text-muted)">${esc((v.published || "").slice(0, 10))}${v.sponsor_mentions && v.sponsor_mentions.length ? " · Sponsor cue detected" : ""}</div>
+                <div style="font-size:11px;color:var(--text-muted);margin-top:2px">
+                  ${esc((v.published || "").slice(0, 10))}${v.likes != null ? " · " + fmtNum(v.likes) + " likes" : ""}${v.sponsor_mentions && v.sponsor_mentions.length ? " · <span style='color:#fde68a'>Sponsor cue</span>" : ""}
+                </div>
               </div>
-              <span style="font-weight:700;color:var(--orange-bright);white-space:nowrap">${fmtNum(v.views)} views</span>
+              <div style="text-align:right;white-space:nowrap">
+                <div style="font-weight:700;color:var(--orange-bright)">${fmtNum(v.views)} views</div>
+                ${pctVsAvg !== null ? `<div style="font-size:10.5px;color:${pctVsAvg >= 0 ? "var(--green)" : "#f87171"}">${pctVsAvg >= 0 ? "+" : ""}${pctVsAvg}% vs avg</div>` : ""}
+              </div>
             </div>
-          `).join("")}
+            `;
+          }).join("")}
         </div>
       ` : ""}
 
@@ -1365,6 +1608,74 @@
     $$("[data-jump-creator]", $("#profile-drawer")).forEach(el => {
       el.onclick = () => openDrawer("creator", el.dataset.jumpCreator);
     });
+
+    // Interactive $0 RSS chart hover tooltip
+    const chartWrap = $("#rss-chart-wrap");
+    const tip = $("#rss-tooltip");
+    if (chartWrap && tip) {
+      $$(".rss-point-group", chartWrap).forEach(g => {
+        g.addEventListener("mouseenter", () => {
+          const likesStr = g.dataset.likes ? ` · ${g.dataset.likes} likes` : "";
+          tip.innerHTML = `<div class="rt-title">${esc(g.dataset.title)}</div><div class="rt-meta">${esc(g.dataset.date)} · <strong>${esc(g.dataset.viewsExact)} views</strong> (${esc(g.dataset.pct)} vs avg)${likesStr}</div>`;
+          tip.classList.remove("hidden");
+        });
+        g.addEventListener("mouseleave", () => tip.classList.add("hidden"));
+      });
+    }
+
+    // Live margin preview + Save local 4-stage quote
+    const saveQuoteBtn = $("#btn-save-quote");
+    const qActualEl = $("#q-actual");
+    const qBrandEl = $("#q-brand");
+    const qFinalEl = $("#q-final");
+    const qMarginLine = $("#q-margin-line");
+    const updateLiveMargin = () => {
+      if (!qMarginLine) return;
+      const a = parseFloat(qActualEl && qActualEl.value);
+      const b = parseFloat(qBrandEl && qBrandEl.value);
+      const f = parseFloat(qFinalEl && qFinalEl.value);
+      const sell = !Number.isNaN(f) ? f : b;
+      if (!Number.isNaN(a) && !Number.isNaN(sell) && sell > 0) {
+        const diff = sell - a;
+        const pct = Math.round((diff / sell) * 100);
+        qMarginLine.innerHTML = `Spread: <strong style="color:${diff >= 0 ? "var(--green)" : "#f87171"}">${diff >= 0 ? "+" : ""}${fmtUsd(diff)} (${pct}%)</strong>`;
+      } else {
+        qMarginLine.textContent = "Agency pitch to brand";
+      }
+    };
+    [qActualEl, qBrandEl, qFinalEl].forEach(el => { if (el) el.addEventListener("input", updateLiveMargin); });
+
+    if (saveQuoteBtn) {
+      saveQuoteBtn.onclick = async () => {
+        const cid = saveQuoteBtn.dataset.id;
+        saveQuoteBtn.disabled = true;
+        saveQuoteBtn.textContent = "Saving…";
+        try {
+          const payload = {
+            actual_creator_quote: qActualEl ? qActualEl.value : null,
+            brand_quote: qBrandEl ? qBrandEl.value : null,
+            final_locked_quote: qFinalEl ? qFinalEl.value : null,
+            locked: Boolean($("#q-locked") && $("#q-locked").checked),
+            notes: $("#q-notes") ? $("#q-notes").value : "",
+          };
+          const res = await fetch(`/api/creators/${encodeURIComponent(cid)}/quote`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          const data = await res.json();
+          if (data.ok && data.quote) {
+            state.quotes[cid] = data.quote;
+            toast("Deal quote saved locally (data-cache/)");
+            renderDrawer();
+          } else {
+            toast("Could not save quote");
+          }
+        } catch (e) {
+          toast("Quote save failed");
+        }
+      };
+    }
   }
 
   function renderTab() {

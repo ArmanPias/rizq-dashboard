@@ -130,6 +130,7 @@ def parse_rss_xml(xml_text: str) -> dict:
         group = entry.find("media:group", _NS)
         desc = ""
         views = None
+        likes = None
         if group is not None:
             desc = (group.findtext("media:description", default="", namespaces=_NS) or "").strip()
             comm = group.find("media:community", _NS)
@@ -140,6 +141,12 @@ def parse_rss_xml(xml_text: str) -> dict:
                         views = int(stats.attrib["views"])
                     except ValueError:
                         views = None
+                rating = comm.find("media:starRating", _NS)
+                if rating is not None and rating.attrib.get("count"):
+                    try:
+                        likes = int(rating.attrib["count"])
+                    except ValueError:
+                        likes = None
 
         sp = extract_sponsor_mentions(desc)
         videos.append({
@@ -148,6 +155,7 @@ def parse_rss_xml(xml_text: str) -> dict:
             "link": link,
             "published": published,
             "views": views,
+            "likes": likes,
             "description_excerpt": re.sub(r"\s+", " ", desc)[:220] if desc else "",
             "sponsor_mentions": sp["mentions"],
             "sponsor_links": sp["links"],
@@ -199,14 +207,33 @@ def compute_rss_metrics(videos: list[dict]) -> dict:
                 seen_s.add(d)
                 all_sponsors.append(d)
 
+    best_vid = None
+    with_views = [v for v in videos if isinstance(v.get("views"), int)]
+    if with_views:
+        top = max(with_views, key=lambda x: x["views"])
+        best_vid = {
+            "title": top["title"],
+            "views": top["views"],
+            "likes": top.get("likes"),
+            "published": (top.get("published") or "")[:10],
+            "link": top.get("link", ""),
+        }
+
     return {
         "avg_recent_views": avg_views,
         "views_trend_pct": trend_pct,
         "upload_pace_days": pace_days,
         "latest_upload": dates[0].date().isoformat() if dates else None,
+        "best_recent_video": best_vid,
         "sponsor_domains": all_sponsors[:12],
         "view_series": [
-            {"title": v["title"][:42], "published": (v.get("published") or "")[:10], "views": v["views"]}
+            {
+                "title": v["title"][:70],
+                "published": (v.get("published") or "")[:10],
+                "views": v["views"],
+                "likes": v.get("likes"),
+                "link": v.get("link", ""),
+            }
             for v in reversed(videos) if isinstance(v.get("views"), int)
         ],
     }

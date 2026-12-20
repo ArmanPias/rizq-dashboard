@@ -275,3 +275,63 @@ def test_youtube_rss_parse_and_track_toggle(tmp_path):
     # Toggle OFF
     e2 = youtube_rss.toggle_track("creator:2", tracked=False, path=store)
     assert e2["tracked"] is False
+
+
+def test_local_creator_quotes_and_rss_likes(tmp_path):
+    from app.adapters import quotes, youtube_rss
+
+    qfile = tmp_path / "creator-quotes.json"
+    entry = quotes.upsert_quote(
+        creator_id="creator:1",
+        actual_creator_quote=1200,
+        brand_quote=1800,
+        final_locked_quote=1700,
+        locked=True,
+        notes="60s mid-roll + pinned link",
+        path=qfile,
+    )
+    assert entry["actual_creator_quote"] == 1200.0
+    assert entry["brand_quote"] == 1800.0
+    assert entry["final_locked_quote"] == 1700.0
+    assert entry["locked"] is True
+    assert entry["margin_dollars"] == 500.0
+    assert entry["margin_pct"] == 29.4
+    loaded = quotes.load_quotes(path=qfile)
+    assert loaded["quotes"]["creator:1"]["final_locked_quote"] == 1700.0
+
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <feed xmlns:yt="http://www.youtube.com/xml/schemas/2015"
+          xmlns:media="http://search.yahoo.com/mrss/"
+          xmlns="http://www.w3.org/2005/Atom">
+      <title>Test Trade Channel</title>
+      <entry>
+        <yt:videoId>vid1</yt:videoId>
+        <title>Big Engine Build</title>
+        <link rel="alternate" href="https://www.youtube.com/watch?v=vid1"/>
+        <published>2026-12-18T12:00:00+00:00</published>
+        <media:group>
+          <media:description>Sponsored by https://olsatools.com</media:description>
+          <media:community>
+            <media:starRating count="2450" average="4.9"/>
+            <media:statistics views="82000"/>
+          </media:community>
+        </media:group>
+      </entry>
+      <entry>
+        <yt:videoId>vid2</yt:videoId>
+        <title>Shop Tour</title>
+        <link rel="alternate" href="https://www.youtube.com/watch?v=vid2"/>
+        <published>2026-12-10T12:00:00+00:00</published>
+        <media:group>
+          <media:description>Quick tour</media:description>
+          <media:community>
+            <media:starRating count="980" average="4.8"/>
+            <media:statistics views="34000"/>
+          </media:community>
+        </media:group>
+      </entry>
+    </feed>"""
+    parsed = youtube_rss.parse_rss_xml(xml)
+    assert parsed["best_recent_video"]["views"] == 82000
+    assert parsed["best_recent_video"]["likes"] == 2450
+    assert parsed["view_series"][-1]["likes"] == 2450
