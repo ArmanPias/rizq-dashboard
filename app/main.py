@@ -6,7 +6,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from . import config, service
 from .config import ROOT, IMPORTS_DIR, CADENCE_PRESETS
-from .adapters import gmail, sheets
+from .adapters import gmail, sheets, youtube_rss
 
 load_dotenv(ROOT / ".env")
 app = FastAPI(title="Rizq Creation Dashboard", docs_url="/api/docs", redoc_url=None)
@@ -152,3 +152,38 @@ async def upload(kind: str, file: UploadFile = File(...)):
     with open(dest, "wb") as fh:
         shutil.copyfileobj(file.file, fh)
     return {"ok": True, "saved": str(dest.relative_to(ROOT))}
+
+
+@app.get("/api/creators/tracked")
+def get_tracked_creators():
+    return youtube_rss.load_tracked()
+
+
+@app.post("/api/creators/{creator_id}/track")
+def toggle_track_creator(creator_id: str, body: dict = Body(...)):
+    tracked = bool(body.get("tracked", True))
+    channel_id = body.get("channel_id")
+    name = body.get("name")
+    do_refresh = bool(body.get("refresh", False))
+    entry = youtube_rss.toggle_track(creator_id, tracked=tracked, channel_id=channel_id, name=name)
+    if tracked and do_refresh and (channel_id or entry.get("channel_id")):
+        entry = youtube_rss.refresh_creator(creator_id, channel_id=channel_id or entry.get("channel_id"), name=name or entry.get("name"))
+    return {"ok": True, "creator_id": creator_id, "entry": entry}
+
+
+@app.post("/api/creators/track/refresh")
+def refresh_tracked_creators(body: dict = Body(default={})):
+    creator_id = body.get("creator_id")
+    stale_only = bool(body.get("stale_only", False))
+    stale_days = int(body.get("stale_days", 7))
+    if creator_id:
+        entry = youtube_rss.refresh_creator(
+            creator_id,
+            channel_id=body.get("channel_id"),
+            name=body.get("name"),
+        )
+        return {"ok": not bool(entry.get("error")), "creator_id": creator_id, "entry": entry}
+    rep = service.build_report(None)
+    lookup = {c["id"]: c for c in (rep.get("creators_catalog") or [])}
+    res = youtube_rss.refresh_all_tracked(creators_lookup=lookup, stale_only=stale_only, stale_days=stale_days)
+    return {"ok": True, **res}

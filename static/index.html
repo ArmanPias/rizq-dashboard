@@ -1,52 +1,84 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Rizq Creation · Command Center</title>
-<link rel="icon" href="/static/rizq-q.png">
-<link rel="stylesheet" href="/static/style.css?v=5">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Rizq Creation · Command Center</title>
+  <link rel="icon" type="image/png" href="/static/rizq-q.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/style.css?v=20261219e" />
 </head>
 <body>
-<header class="top">
-  <div class="brand">
-    <img src="/static/rizq-logo-sm.png" alt="Rizq Creation">
-    <span class="sub">Command Center</span>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand-cluster">
+        <img src="/static/rizq-logo-sm.png" alt="Rizq Creation" class="brand-logo" />
+        <div class="brand-meta">
+          <div class="brand-title-row">
+            <span class="brand-badge">COMMAND CENTER</span>
+            <span class="brand-vertical-pill">Skilled Trades · DIY · Automotive</span>
+          </div>
+          <div class="brand-sub">One Brand, Every Trade · Read-only Sheet Sync · $0 YouTube RSS Tracking</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <div id="freshness-pill" class="freshness-pill">Loading…</div>
+        <button id="btn-brand-mode" class="btn btn-ghost" aria-pressed="false" title="Hide internal creator pricing &amp; audit notes for brand-facing screenshots">Brand View</button>
+        <button id="btn-refresh-rss" class="btn btn-ghost" title="Refresh all tracked creators via free YouTube RSS ($0)">
+          <span class="btn-dot"></span> Refresh RSS
+        </button>
+        <button id="btn-sync" class="btn btn-primary">Sync Sheets</button>
+        <button id="btn-settings" class="btn btn-icon" title="Connection &amp; Settings" aria-label="Settings">⚙</button>
+      </div>
+    </header>
+
+    <nav class="tab-bar" role="tablist" aria-label="Command Center Views">
+      <button class="tab-btn active" data-tab="overview" role="tab" aria-selected="true">
+        Overview &amp; Today's Tasks
+      </button>
+      <button class="tab-btn" data-tab="creators" role="tab" aria-selected="false">
+        Creators <span id="tab-count-creators" class="tab-count">–</span>
+      </button>
+      <button class="tab-btn" data-tab="brands" role="tab" aria-selected="false">
+        Brands <span id="tab-count-brands" class="tab-count">–</span>
+      </button>
+      <button class="tab-btn" data-tab="calendar" role="tab" aria-selected="false">
+        Calendar &amp; Follow-Ups <span id="tab-count-calendar" class="tab-count">–</span>
+      </button>
+      <button class="tab-btn" data-tab="outreach" role="tab" aria-selected="false">
+        Outreach Lab
+      </button>
+    </nav>
+
+    <main id="main-content" class="main-content">
+      <div class="loading-state">
+        <div class="spinner"></div>
+        <div>Loading Rizq Creation Command Center…</div>
+      </div>
+    </main>
   </div>
-  <div class="chips" id="sourceChips"></div>
-  <div class="controls">
-    <div class="sync" id="sync"><span class="pulse"></span><span id="lastRefresh">Never synced</span></div>
-    <div class="mbsel" id="mbsel">
-      <button class="ghost" id="mbBtn" type="button">Mailboxes: All</button>
-      <div class="mbmenu hidden" id="mbMenu"></div>
+
+  <!-- Slide-out Drawer Backdrop & Panel -->
+  <div id="drawer-backdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
+  <aside id="profile-drawer" class="profile-drawer hidden" aria-label="Profile Details">
+    <div id="drawer-content" class="drawer-content"></div>
+  </aside>
+
+  <!-- Settings Modal -->
+  <div id="settings-modal" class="modal-backdrop hidden" aria-hidden="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Data Sources &amp; Status</h3>
+        <button id="btn-close-settings" class="btn btn-icon" aria-label="Close">✕</button>
+      </div>
+      <div id="settings-body" class="modal-body"></div>
     </div>
-    <span id="sampleBadge" class="badge hidden">SAMPLE DATA</span>
-    <button class="ghost" id="settingsBtn" type="button">Settings</button>
-    <button class="primary" id="refreshBtn" type="button">Sync now</button>
   </div>
-</header>
-<nav class="jump" id="jump">
-  <a href="#handoffs">Handoffs</a>
-  <a href="#queue">Today’s queue</a>
-  <a href="#pipeline">Pipeline</a>
-  <a href="#brands">Brands</a>
-  <a href="#hygiene">Hygiene</a>
-  <a href="#deals">Deals</a>
-  <a href="#calendar">Calendar</a>
-  <a href="#leaderboard">Inboxes</a>
-  <a href="#activity">Activity</a>
-</nav>
-<div id="banners"></div>
-<section class="kpis" id="kpis"></section>
-<section class="handoffs-wrap" id="handoffs"></section>
-<main id="main"><div class="empty">Loading the command center…</div></main>
-<aside id="settingsDrawer" class="drawer hidden" aria-label="Settings">
-  <div class="drawer-card">
-    <div class="drawer-head"><h2>Settings &amp; connections</h2><button class="ghost" id="settingsClose" type="button">Close</button></div>
-    <div id="settings"><div class="empty">Loading settings…</div></div>
-  </div>
-</aside>
-<div id="toast" class="toast hidden"></div>
-<script src="/static/app.js?v=7"></script>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/static/app.js?v=20261219e"></script>
 </body>
 </html>

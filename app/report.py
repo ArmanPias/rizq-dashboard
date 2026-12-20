@@ -1,3 +1,4 @@
+from .adapters import youtube_rss
 """Report engine: joins CRM rows with email threads and computes every tab.
 
 Pure function of (crm data, messages, clickup tasks, config, now, selected mailboxes), so it can
@@ -502,12 +503,15 @@ def log_performance(rows):
     def blank():
         return {"sends": 0, "replies": 0, "positive": 0, "bounces": 0}
 
-    overall, inbox, touch, cta = blank(), defaultdict(blank), defaultdict(blank), defaultdict(blank)
+    overall, inbox, touch, cta, subj = blank(), defaultdict(blank), defaultdict(blank), defaultdict(blank), defaultdict(blank)
     for m in sends:
         overall["sends"] += 1
         inbox[m["mailbox"]]["sends"] += 1
         touch[m.get("step")]["sends"] += 1
         cta[m.get("cta")]["sends"] += 1
+        s_lbl = (m.get("subject") or "").strip()
+        if s_lbl:
+            subj[s_lbl]["sends"] += 1
     unattributed = 0
     for m in rows:
         cat = m.get("log_cat")
@@ -527,6 +531,9 @@ def log_performance(rows):
                 unattributed += 1
         else:
             boxes += [touch[a.get("step")], cta[a.get("cta")]]
+            s_lbl = (a.get("subject") or "").strip()
+            if s_lbl:
+                boxes.append(subj[s_lbl])
         for b in boxes:
             for f in fields:
                 b[f] += 1
@@ -539,15 +546,231 @@ def log_performance(rows):
     def tkey(k):
         return (k is None, k if isinstance(k, int) else 0)
 
+    by_inbox = [dict(rates(b), inbox=k) for k, b in sorted(inbox.items(), key=lambda x: str(x[0]))]
+    by_touch = [dict(rates(b), touch=k) for k, b in sorted(touch.items(), key=lambda x: tkey(x[0]))]
+    by_subject = [
+        dict(rates(b), subject=k)
+        for k, b in sorted(subj.items(), key=lambda x: (-x[1]["sends"], -x[1]["replies"], x[0].lower()))[:25]
+    ]
+    total_sends = overall["sends"] or 0
+    # Inbox split always includes arman@ and pias@ for side-by-side comparison
+    split_map = {r["inbox"].lower(): r for r in by_inbox if isinstance(r.get("inbox"), str)}
+    inbox_split = []
+    for addr in ("arman@rizqcreation.us", "pias@rizqcreation.us"):
+        r = split_map.get(addr) or dict(rates(blank()), inbox=addr)
+        inbox_split.append({**r, "share_pct": round((r["sends"] / total_sends) * 100.0, 1) if total_sends else 0.0})
+    for addr, r in split_map.items():
+        if addr not in ("arman@rizqcreation.us", "pias@rizqcreation.us"):
+            inbox_split.append({**r, "share_pct": round((r["sends"] / total_sends) * 100.0, 1) if total_sends else 0.0})
+
+    cum_r = 0
+    followup_trends = []
+    for r in by_touch:
+        cum_r += r["replies"]
+        t_num = r["touch"]
+        lbl = f"Touch {t_num}" if isinstance(t_num, int) else "Untagged"
+        followup_trends.append({
+            **r,
+            "label": lbl,
+            "cumulative_replies": cum_r,
+            "cumulative_reply_rate": _rate(cum_r, total_sends),
+        })
+
     return {
         "overall": rates(overall),
-        "by_inbox": [dict(rates(b), inbox=k) for k, b in sorted(inbox.items(), key=lambda x: str(x[0]))],
-        "by_touch": [dict(rates(b), touch=k) for k, b in sorted(touch.items(), key=lambda x: tkey(x[0]))],
+        "by_inbox": by_inbox,
+        "by_touch": by_touch,
         "by_cta": [dict(rates(b), cta=k or "Untagged", too_early=b["sends"] < CTA_MIN_SENDS)
                    for k, b in sorted(cta.items(), key=lambda x: (x[0] is None, str(x[0])))],
+        "by_subject": by_subject,
+        "inbox_split": inbox_split,
+        "followup_trends": followup_trends,
         "cta_min_sends": CTA_MIN_SENDS,
         "unattributed_replies": unattributed,
     }
+
+
+RIZQ_VERTICALS = (
+    "Automotive & Mechanics",
+    "DIY & Home Builds",
+    "Construction",
+    "Electrical",
+    "HVAC",
+    "Plumbing",
+)
+
+
+def _brand_fits_vertical(brand, vertical):
+    fit = " ".join(str(x or "") for x in (brand.get("creators_fit"), brand.get("category_group"), brand.get("category"))).lower()
+    univ = str(brand.get("universal") or "").strip().lower() in ("yes", "true", "1")
+    if univ:
+        return True
+    v = vertical.lower()
+    if "automotive" in v:
+        return any(k in fit for k in ("auto", "mechanic", "car", "vehicle", "truck", "garage", "dashcam"))
+    if "diy" in v:
+        return any(k in fit for k in ("diy", "home", "woodwork", "maker", "workshop", "renovat"))
+    if "construction" in v:
+        return any(k in fit for k in ("construct", "builder", "carpent", "contractor", "framing", "tool", "workwear", "boot"))
+    if "electrical" in v:
+        return any(k in fit for k in ("electric", "solar", "power", "wiring", "lineman"))
+    if "hvac" in v:
+        return any(k in fit for k in ("hvac", "heating", "cooling", "climate"))
+    if "plumbing" in v:
+        return any(k in fit for k in ("plumb", "pipe"))
+    return False
+
+
+def build_weekly_calendar(log_all, full_states, today):
+    """Build a 14-day (this week Mon-Sun + next week Mon-Sun) calendar from Sheet logs & follow-up dates."""
+    monday = today - timedelta(days=today.weekday())
+    days = []
+    by_day = {}
+    for offset in range(14):
+        d = monday + timedelta(days=offset)
+        ds = d.isoformat()
+        entry = {
+            "date": ds,
+            "weekday": d.strftime("%a"),
+            "day_num": d.day,
+            "month": d.strftime("%b"),
+            "label": d.strftime("%a %b ") + str(d.day),
+            "is_today": d == today,
+            "is_past": d < today,
+            "is_weekend": d.weekday() >= 5,
+            "week_index": 0 if offset < 7 else 1,
+            "emailed": [],
+            "due": [],
+            "overdue": [],
+            "upcoming": [],
+        }
+        days.append(entry)
+        by_day[ds] = entry
+
+    overdue_items = []
+    for m in (log_all or []):
+        if m.get("log_cat") != "send":
+            continue
+        ds = m["_dt"].date().isoformat()
+        if ds in by_day:
+            by_day[ds]["emailed"].append({
+                "name": m.get("counterpart_name") or "Unknown",
+                "kind": m.get("kind") or "creator",
+                "inbox": m.get("mailbox"),
+                "touch": m.get("step"),
+                "subject": m.get("subject"),
+                "cta": m.get("cta"),
+            })
+
+    for s in (full_states or []):
+        nf = s.get("next_due") or s.get("next_followup")
+        if not nf:
+            continue
+        item = {
+            "id": s.get("id"),
+            "name": s.get("name"),
+            "company": s.get("company"),
+            "kind": s.get("type") or "creator",
+            "inbox": s.get("inbox"),
+            "touch": s.get("touch_num"),
+            "status": s.get("status"),
+            "due_date": nf,
+            "due_status": s.get("due_status"),
+        }
+        if s.get("due_status") == "overdue":
+            overdue_items.append(item)
+            if nf in by_day:
+                by_day[nf]["overdue"].append(item)
+        elif s.get("due_status") == "today":
+            if nf in by_day:
+                by_day[nf]["due"].append(item)
+        elif nf in by_day:
+            by_day[nf]["upcoming"].append(item)
+
+    for d in days:
+        d["counts"] = {
+            "emailed": len(d["emailed"]),
+            "due": len(d["due"]),
+            "overdue": len(d["overdue"]),
+            "upcoming": len(d["upcoming"]),
+        }
+
+    return {
+        "week_start": monday.isoformat(),
+        "today": today.isoformat(),
+        "days": days,
+        "overdue_queue": overdue_items,
+        "totals": {
+            "emailed_this_week": sum(d["counts"]["emailed"] for d in days if d["week_index"] == 0),
+            "due_today": sum(d["counts"]["due"] for d in days if d["is_today"]),
+            "overdue": len(overdue_items),
+            "upcoming_14d": sum(d["counts"]["upcoming"] for d in days),
+        },
+    }
+
+
+def build_catalog_analytics(creators_catalog, brands_catalog, log_perf, send_capacity):
+    """Merge tracked YouTube RSS state into creators and compute Rizq 6-vertical & SVG ring metrics."""
+    tracked_data = youtube_rss.load_tracked().get("creators") or {}
+    creators_out = []
+    eng_vals = []
+    creators_with_email = 0
+    creators_with_pricing = 0
+
+    for c in (creators_catalog or []):
+        tinfo = tracked_data.get(c["id"]) or {}
+        if c.get("engagement_pct") is not None:
+            eng_vals.append(c["engagement_pct"])
+        if c.get("emails"):
+            creators_with_email += 1
+        if (c.get("pricing") or {}).get("has_estimate"):
+            creators_with_pricing += 1
+        creators_out.append({
+            **c,
+            "tracked": bool(tinfo.get("tracked")),
+            "rss_last_refreshed": tinfo.get("last_refreshed_at"),
+            "rss_error": tinfo.get("error"),
+            "rss_snapshot": tinfo.get("snapshot"),
+        })
+
+    total_c = len(creators_out)
+    total_b = len(brands_catalog or [])
+    verified_b = sum(1 for b in (brands_catalog or []) if b.get("rep_readiness") in ("Verified P1", "Verified P2/P3"))
+    strong_sig_b = sum(1 for b in (brands_catalog or []) if b.get("spending_signal") == "Strong")
+    tracked_n = sum(1 for c in creators_out if c["tracked"])
+
+    verticals = []
+    for v in RIZQ_VERTICALS:
+        c_cnt = sum(1 for c in creators_out if c.get("vertical") == v)
+        b_cnt = sum(1 for b in (brands_catalog or []) if _brand_fits_vertical(b, v))
+        verticals.append({"vertical": v, "creators": c_cnt, "brands": b_cnt})
+    other_c = sum(1 for c in creators_out if c.get("vertical") not in RIZQ_VERTICALS)
+    if other_c:
+        verticals.append({"vertical": "Other", "creators": other_c, "brands": 0})
+
+    avg_eng = round(sum(eng_vals) / len(eng_vals), 2) if eng_vals else None
+    overall_rr = ((log_perf or {}).get("overall") or {}).get("reply_rate")
+    reply_rate_pct = round(overall_rr * 100.0, 1) if overall_rr is not None else 0.0
+    rep_ready_pct = round((verified_b / total_b) * 100.0, 1) if total_b else 0.0
+    pricing_cov_pct = round((creators_with_pricing / total_c) * 100.0, 1) if total_c else 0.0
+    email_cov_pct = round((creators_with_email / total_c) * 100.0, 1) if total_c else 0.0
+
+    cap = (send_capacity or {}).get("capacity") or 0
+    needed = (send_capacity or {}).get("needed") or 0
+    cap_pct = round(min(100.0, (needed / cap) * 100.0), 1) if cap else 0.0
+
+    rings = {
+        "avg_engagement_pct": avg_eng,
+        "reply_rate_pct": reply_rate_pct,
+        "rep_readiness_pct": rep_ready_pct,
+        "pricing_coverage_pct": pricing_cov_pct,
+        "email_coverage_pct": email_cov_pct,
+        "capacity_utilization_pct": cap_pct,
+        "tracked_creators": tracked_n,
+        "verified_brands": verified_b,
+        "strong_signal_brands": strong_sig_b,
+    }
+    return creators_out, verticals, rings
 
 
 STATUS_ORDER = ["New", "Prospect", "Contacted", "Replied", "Negotiating", "Won", "Lost", "Closed"]
@@ -1247,13 +1470,27 @@ def compute(crm, messages, clickup, cfg, now=None, selected=None):
     kpis["floors_start"] = _ds(floors_start)
     kpis["paused_warmup"] = paused_warmup
 
+    log_perf_out = log_performance([m for m in log_all if sel_set is None or m["mailbox"] in sel_set]) if sheets_mode else None
+    creators_cat_raw = (clickup or {}).get("creators_catalog") or []
+    brands_cat_raw = (clickup or {}).get("brands_catalog") or []
+    creators_cat, vertical_breakdown, overview_rings = build_catalog_analytics(
+        creators_cat_raw, brands_cat_raw, log_perf_out, send_capacity
+    )
+    weekly_cal = build_weekly_calendar(log_all, full, today)
+
     return {
         "generated_at": now.isoformat(), "today": _ds(today), "timezone": str(tz),
         "selected_mailboxes": sel, "mailboxes": mailboxes, "cadence": cad,
         "kpis": kpis, "action_items": action, "insights": insights, "calendar": calendar,
         "calendar_7d": calendar_7d,
         "leaderboards": leaderboards, "todays_log": todays, "pipeline": pipeline,
-        "log_performance": log_performance([m for m in log_all if sel_set is None or m["mailbox"] in sel_set]) if sheets_mode else None,
+        "log_performance": log_perf_out,
+        "creators_catalog": creators_cat,
+        "brands_catalog": brands_cat_raw,
+        "cross_link_stats": (clickup or {}).get("cross_link_stats") if sheets_mode else None,
+        "weekly_calendar": weekly_cal,
+        "vertical_breakdown": vertical_breakdown,
+        "overview_rings": overview_rings,
         "meta": meta, "handoffs": handoffs, "send_capacity": send_capacity,
         "inbox_today": inbox_today,
         "brand_book": book if sheets_mode else None,
