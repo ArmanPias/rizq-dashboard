@@ -212,10 +212,19 @@ def compute_rss_metrics(videos: list[dict]) -> dict:
     }
 
 
+def _ssl_context():
+    import ssl
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+
 def fetch_rss_xml(channel_id: str, timeout: int = 12) -> str:
     url = RSS_URL.format(channel_id=channel_id.strip())
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as resp:
         return resp.read().decode("utf-8", errors="replace")
 
 
